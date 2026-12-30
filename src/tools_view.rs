@@ -1,5 +1,6 @@
 //! The windows that ask what a tool should do.
 
+use crate::field;
 use eframe::egui;
 use egui::{Context, Ui};
 use std::path::PathBuf;
@@ -213,7 +214,7 @@ impl Form {
         let edit = egui::TextEdit::singleline(text)
             .hint_text(hint.to_owned())
             .desired_width(f32::INFINITY);
-        let edit = ui.add(edit);
+        let edit = field::show(ui, edit);
         if !std::mem::replace(focused, true) {
             edit.request_focus();
         }

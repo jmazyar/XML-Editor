@@ -100,6 +100,7 @@ The app looks for the main table of the file and shows it at once. The bar at th
 ## Editing and saving
 
 - **Change a value:** select it and type, or press **F2** or double-click it to edit what is there. **Enter** takes the value over and goes down, **Tab** goes to the right, and **Esc** cancels. Long text opens in a window of its own.
+- **Cut, copy, paste, and select all** are also in the menu of the right mouse button, in every text field.
 - **Fill an empty cell** by typing in it. The app adds the element or attribute to that row. An element of the form `<row/>` can only get attributes or text this way.
 - **Rows:** insert, duplicate, or delete the selected row from the **Edit** menu or the menu of the right mouse button. Deleted rows stay visible, crossed out, until you save, and you can bring them back.
 - **Colors:** orange cells were changed, green rows are new, and red rows will be deleted.

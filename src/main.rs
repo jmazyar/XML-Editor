@@ -3,6 +3,7 @@
 mod app;
 mod chrome;
 mod compare_view;
+mod field;
 mod grid;
 mod nested;
 mod scroll;

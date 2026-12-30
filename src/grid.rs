@@ -2,6 +2,7 @@
 //! sight are read and drawn.
 
 use crate::compare_view::{ADDED, CHANGED, REMOVED};
+use crate::field;
 use crate::nested::{self, Marks, Nested, Spot, Target};
 use crate::scroll::{self, BAR, Scroll, grouped, row_after_keys};
 use eframe::egui;
@@ -1181,7 +1182,7 @@ impl Grid {
                         let edit = egui::TextEdit::multiline(&mut editing.text)
                             .desired_width(f32::INFINITY)
                             .desired_rows(12);
-                        let edit = ui.add(edit);
+                        let edit = field::show(ui, edit);
                         if !editing.focused {
                             edit.request_focus();
                             editing.focused = true;
@@ -1222,13 +1223,13 @@ impl Grid {
             self.commit(setting.edits, encoding);
             return;
         }
-        let field = egui::TextEdit::singleline(&mut editing.text)
+        let edit = egui::TextEdit::singleline(&mut editing.text)
             .id(egui::Id::unique("edit cell"))
             .font(FontId::proportional(13.0))
             .margin(egui::Margin::symmetric(PAD as i8, 2));
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         inner.set_clip_rect(body.intersect(ui.clip_rect()));
-        let field = inner.add_sized(rect.size(), field);
+        let field = inner.add_sized(rect.size(), |ui: &mut Ui| field::show(ui, edit));
         if !editing.focused {
             field.request_focus();
             editing.focused = true;

@@ -2,6 +2,7 @@
 //! both files side by side. Differences can be taken over from one file to the
 //! other, or edited.
 
+use crate::field;
 use crate::scroll::{BAR, Scroll, file_size, grouped, row_after_keys};
 use eframe::egui;
 use egui::text::{LayoutJob, TextFormat};
@@ -203,7 +204,7 @@ impl CompareView {
                     .font(FontId::monospace(12.5))
                     .desired_width(f32::INFINITY)
                     .desired_rows(16);
-                ui.add(edit);
+                field::show(ui, edit);
             });
             ui.weak("Empty text removes these lines.");
             ui.add_space(6.0);
@@ -447,7 +448,7 @@ impl CompareView {
                 let edit = egui::TextEdit::singleline(&mut self.paths[n])
                     .hint_text("Path of a file")
                     .desired_width(f32::INFINITY);
-                ui.add(edit);
+                field::show(ui, edit);
             });
         }
         ui.horizontal(|ui| {

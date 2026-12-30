@@ -3,6 +3,7 @@
 
 use crate::chrome;
 use crate::compare_view::CompareView;
+use crate::field;
 use crate::grid::{Command, Grid, Setting};
 use crate::scroll::{file_size, grouped};
 use crate::tools_view::{Answer, Form, Kind, Wanted};
@@ -1255,7 +1256,8 @@ impl App {
                     ui.set_width(240.0);
                     ui.heading("Go to row");
                     ui.add_space(6.0);
-                    let edit = ui.add(egui::TextEdit::singleline(text).hint_text("Row number"));
+                    let edit = egui::TextEdit::singleline(text).hint_text("Row number");
+                    let edit = field::show(ui, edit);
                     let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     if !enter {
                         edit.request_focus();
@@ -1284,7 +1286,7 @@ impl App {
                     let edit = egui::TextEdit::singleline(text)
                         .hint_text("//order[city='Linz']/total")
                         .desired_width(f32::INFINITY);
-                    let edit = ui.add(edit);
+                    let edit = field::show(ui, edit);
                     if edit.changed() {
                         *wrong = None;
                     }
@@ -1415,12 +1417,14 @@ impl App {
                         ui.label("by Javad Mazyar");
                     });
                     ui.add_space(4.0);
-                    // They need two lines.
-                    ui.horizontal_wrapped(|ui| {
-                        for (left, right, color, page) in BADGES {
-                            badge(ui, left, right, color, page);
-                        }
-                    });
+                    // What it is built with, and below that how to support it.
+                    for row in BADGES.chunks(2) {
+                        ui.horizontal(|ui| {
+                            for &(left, right, color, page) in row {
+                                badge(ui, left, right, color, page);
+                            }
+                        });
+                    }
                     ui.add_space(8.0);
                     ui.separator();
                     ui.add_space(4.0);
