@@ -1003,6 +1003,28 @@ mod tests {
     }
 
     #[test]
+    fn file_names_in_any_language() {
+        for name in ["Größe Übersicht", "订单", "заказы", "طلبات", "u\u{308}ber"] {
+            let folder = Folder::new(name);
+            let target = folder.0.join(format!("{name}-1.xml"));
+            let (saving, _) = folder.source().start(Tool::Split { rows: 3 }, &target).unwrap();
+            saving.finish(false).unwrap();
+            assert_eq!(ids(&folder.read(&format!("{name}-1.xml"))), "123");
+            assert_eq!(ids(&folder.read(&format!("{name}-2.xml"))), "4");
+            // The backup and the temporary file are named after it as well.
+            let source = Source {
+                stamp: Stamp::of(&target).unwrap(),
+                path: target.clone(),
+                ..folder.source()
+            };
+            let tool = Tool::Unique { column: some("a") };
+            let (saving, _) = source.start(tool, &target).unwrap();
+            saving.finish(true).unwrap();
+            assert!(folder.0.join(format!("{name}-1.xml.bak")).exists());
+        }
+    }
+
+    #[test]
     fn sorts() {
         let sort = |column: &str, descending| Tool::Sort {
             column: column.into(),

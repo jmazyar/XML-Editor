@@ -6,7 +6,7 @@ use crate::scroll::{BAR, Scroll, grouped, row_after_keys};
 use eframe::egui;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align2, Color32, FontId, Key, Rect, Sense, Ui, pos2};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use xml_core::compare::{Comparison, Difference, Excerpt, Options, Split, align, excerpt};
 use xml_core::merge::{Merge, New};
 use xml_core::save::{Saving, Stamp};
@@ -64,6 +64,9 @@ const EDITED: u64 = 1024 * 1024;
 pub struct CompareView {
     /// Paths as typed or chosen.
     pub paths: [String; 2],
+    /// The files behind `paths`. A name that is not valid Unicode, as on old
+    /// drives, can't be read back from its text.
+    chosen: [PathBuf; 2],
     options: Options,
     comparison: Option<Comparison>,
     /// What `comparison` compares, whatever was typed since.
@@ -85,12 +88,20 @@ pub struct CompareView {
     pub notice: Option<String>,
 }
 
-fn path_of(text: &str) -> PathBuf {
+fn path_of(text: &str, chosen: &Path) -> PathBuf {
+    if chosen.display().to_string() == text {
+        return chosen.to_owned();
+    }
     // Windows puts quotation marks around a copied path.
     PathBuf::from(text.trim().trim_matches('"'))
 }
 
 impl CompareView {
+    pub fn set_path(&mut self, side: usize, path: &Path) {
+        self.paths[side] = path.display().to_string();
+        self.chosen[side] = path.to_owned();
+    }
+
     pub fn start(&mut self) {
         self.comparison = None;
         self.error = None;
@@ -99,7 +110,7 @@ impl CompareView {
         self.merge.clear();
         self.list = Scroll::default();
         self.selected = 0;
-        self.compared = [path_of(&self.paths[0]), path_of(&self.paths[1])];
+        self.compared = [0, 1].map(|n| path_of(&self.paths[n], &self.chosen[n]));
         self.compared_with = self.options;
         for path in &self.compared {
             if !path.is_file() {
@@ -339,7 +350,9 @@ impl CompareView {
         if saved > 0 {
             self.saved = self.compared.to_vec();
             // The differences are at other places now.
-            self.paths = [0, 1].map(|n| self.compared[n].display().to_string());
+            for (n, path) in self.compared.clone().iter().enumerate() {
+                self.set_path(n, path);
+            }
             self.start();
         }
         self.notice = failed.map(|error| match saved {
@@ -432,7 +445,7 @@ impl CompareView {
                 if ui.button("Browse…").clicked()
                     && let Some(path) = rfd::FileDialog::new().pick_file()
                 {
-                    self.paths[n] = path.display().to_string();
+                    self.set_path(n, &path);
                 }
                 let edit = egui::TextEdit::singleline(&mut self.paths[n])
                     .hint_text("Path of a file")
@@ -453,6 +466,7 @@ impl CompareView {
             }
             if ui.button("Swap").clicked() {
                 self.paths.swap(0, 1);
+                self.chosen.swap(0, 1);
             }
             ui.checkbox(
                 &mut self.options.ignore_space,

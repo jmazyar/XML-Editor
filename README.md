@@ -149,6 +149,7 @@ On macOS, use **Cmd** instead of **Ctrl**, and **Option** instead of **Alt**.
 
 ## Good to know
 
+- File and folder names can be in any language, such as `Größe.xml` or `订单.xml`. So can the text in a file, as long as your system has a font for it.
 - Reading a whole file takes as long as the disk needs for it. An SSD makes a big difference.
 - UTF-8, ASCII, ISO-8859-1, and Windows-1252 files can be opened as tables. For a UTF-16 file, the app offers to make a copy in UTF-8.
 - Of a single row or difference that is very large, only the first part is shown. Such a row can't be deleted or copied.

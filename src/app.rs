@@ -241,7 +241,8 @@ impl App {
 
     pub fn compare(&mut self, left: &Path, right: &Path) {
         self.view = View::Compare;
-        self.compare.paths = [left, right].map(|p| p.display().to_string());
+        self.compare.set_path(0, left);
+        self.compare.set_path(1, right);
         self.compare.start();
     }
 
@@ -603,7 +604,7 @@ impl App {
         if let Some(document) = &self.document
             && self.compare.paths[0].is_empty()
         {
-            self.compare.paths[0] = document.path.display().to_string();
+            self.compare.set_path(0, &document.path);
         }
     }
 
@@ -687,7 +688,7 @@ impl App {
             [file] if self.view == View::Compare => {
                 // Fills the first empty side.
                 let side = usize::from(!self.compare.paths[0].is_empty());
-                self.compare.paths[side] = file.display().to_string();
+                self.compare.set_path(side, file);
             }
             [file] => self.leave(ctx, Leave::Open(file.clone())),
         }
