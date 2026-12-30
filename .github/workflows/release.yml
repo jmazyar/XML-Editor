@@ -1,72 +1,50 @@
 name: Build/Release
 
-# Started by hand from the Actions tab: pick the platforms, and whether to publish, only
-# build the files, or only run the checks. The files are published as the single "latest"
-# release, which replaces the one before: there are no version numbers or version tags.
-# The large-file test makes a file of the chosen size, opens it, and compares it with an
-# edited copy.
+# Started by hand from the Actions tab: pick the platforms. The checks always run. The
+# selected platforms are built and published as the single "latest" release, which replaces
+# the one before: there are no version numbers or version tags. With no platform ticked, it
+# only runs the checks.
 on:
   workflow_dispatch:
     inputs:
-      mode:
-        description: What to do. Publish release replaces the files of the current release. Checks only builds nothing.
-        type: choice
-        options:
-          - Publish release
-          - Build only
-          - Checks only
-        default: Publish release
-      check:
-        description: Run checks (tests, Clippy, and a picture of the app). A release waits for them to pass.
+      windows:
+        description: Windows (x64 and ARM64)
         type: boolean
         default: true
-      check-macos:
-        description: Run the tests on macOS as well. Its runners are often slow to start.
+      linux:
+        description: Linux (x64 and ARM64)
+        type: boolean
+        default: true
+      macos:
+        description: macOS (Apple silicon and Intel). A Mac is not always free, and the release waits for it.
         type: boolean
         default: false
-      big-file:
-        description: Large-file test, in GB (0 for none). Made smaller if the disk of the runner has no room for three such files.
-        type: string
-        default: '0'
-      windows-x64:
-        description: Windows x64
+      screenshots:
+        description: Update the README screenshots. Committed only if every check passes.
         type: boolean
-        default: true
-      windows-arm64:
-        description: Windows ARM64
+        default: false
+      extra-checks:
+        description: Extra checks. Works on files of up to 20 GB, and tests on macOS too if it is selected. Takes much longer.
         type: boolean
-        default: true
-      linux-x64:
-        description: Linux x64
-        type: boolean
-        default: true
-      linux-arm64:
-        description: Linux ARM64
-        type: boolean
-        default: true
-      macos-universal:
-        description: macOS (universal)
-        type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
 
-# Releases run one at a time; builds and checks run whenever they are started.
+# Releases run one at a time; checks run whenever they are started.
 concurrency:
-  group: ${{ inputs.mode == 'Publish release' && 'release' || format('run-{0}', github.run_id) }}
+  group: ${{ (inputs.windows || inputs.linux || inputs.macos) && 'release' || format('run-{0}', github.run_id) }}
   cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Reads the form: what to do, and the platforms to build.
+  # Reads the form: the platforms to build.
   plan:
     runs-on: ubuntu-24.04
     outputs:
       build: ${{ steps.plan.outputs.build }}
-      checks: ${{ steps.plan.outputs.checks }}
       date: ${{ steps.plan.outputs.date }}
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
@@ -74,14 +52,10 @@ jobs:
         id: plan
         shell: bash
         env:
-          MODE: ${{ inputs.mode }}
-          CHECK: ${{ inputs.check }}
-          BIG_FILE: ${{ inputs.big-file }}
-          WINDOWS_X64: ${{ inputs.windows-x64 }}
-          WINDOWS_ARM64: ${{ inputs.windows-arm64 }}
-          LINUX_X64: ${{ inputs.linux-x64 }}
-          LINUX_ARM64: ${{ inputs.linux-arm64 }}
-          MACOS_UNIVERSAL: ${{ inputs.macos-universal }}
+          WINDOWS: ${{ inputs.windows }}
+          LINUX: ${{ inputs.linux }}
+          MACOS: ${{ inputs.macos }}
+          EXTRA: ${{ inputs.extra-checks }}
         run: |
           all='[
             {"name":"windows-x64","os":"windows-2025","target":"x86_64-pc-windows-msvc"},
@@ -90,50 +64,29 @@ jobs:
             {"name":"linux-arm64","os":"ubuntu-22.04-arm","target":"aarch64-unknown-linux-gnu"},
             {"name":"macos-universal","os":"macos-latest","target":"aarch64-apple-darwin"}
           ]'
-          selected=$(jq -nc \
-            --argjson x64 "$WINDOWS_X64" --argjson arm64 "$WINDOWS_ARM64" \
-            --argjson lx64 "$LINUX_X64" --argjson larm64 "$LINUX_ARM64" --argjson mac "$MACOS_UNIVERSAL" \
-            '{"windows-x64":$x64,"windows-arm64":$arm64,"linux-x64":$lx64,"linux-arm64":$larm64,"macos-universal":$mac}')
-          matrix=$(jq -c --argjson on "$selected" '{include: map(select($on[.name]))}' <<< "$all")
-          build=true
-          if [[ "$MODE" == 'Checks only' ]]; then
-            build=false
-            if [[ "$CHECK" != true && "$BIG_FILE" == 0 ]]; then
-              echo '::error::Checks only needs Run checks or a large-file test.'
-              exit 1
-            fi
-          elif [[ "$(jq '.include | length' <<< "$matrix")" == 0 ]]; then
-            echo '::error::Select at least one platform.'
-            exit 1
-          fi
-          if [[ ! "$BIG_FILE" =~ ^[0-9]+$ ]]; then
-            echo '::error::Enter the size of the large file as a whole number of GB.'
-            exit 1
-          fi
+          matrix=$(jq -c --argjson windows "$WINDOWS" --argjson linux "$LINUX" --argjson macos "$MACOS" \
+            '{windows: $windows, linux: $linux, macos: $macos} as $on
+              | {include: map(select($on[.name | split("-")[0]]))}' <<< "$all")
+          names=$(jq -r '[.include[].name] | join(", ")' <<< "$matrix")
           {
-            echo "build=$build"
-            echo "checks=$CHECK"
+            echo "build=$([[ -n "$names" ]] && echo true || echo false)"
             # About shows it, the same one in every build.
             echo "date=$(date -u +%Y-%m-%d)"
             echo "matrix=$matrix"
           } >> "$GITHUB_OUTPUT"
           {
-            echo "### $MODE"
+            if [[ -n "$names" ]]; then echo "### Release: $names"; else echo "### Checks only"; fi
             echo "Commit \`${GITHUB_SHA::7}\` on \`$GITHUB_REF_NAME\`."
-            [[ "$build" == true ]] && echo "Platforms: $(jq -r '[.include[].name] | join(", ")' <<< "$matrix")."
-            [[ "$CHECK" == true ]] && echo 'Checks: tests, Clippy, and a picture of the app.'
-            [[ "$BIG_FILE" != 0 ]] && echo "Large-file test: $BIG_FILE GB."
-            true
+            echo "Extra checks: $EXTRA."
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # The tests on Linux and Windows, and on macOS if selected, with Clippy.
+  # The tests with Clippy, on macOS only as an extra check.
   check:
     needs: plan
-    if: needs.plan.outputs.checks == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.check-macos && '["ubuntu-24.04", "windows-2025", "macos-latest"]' || '["ubuntu-24.04", "windows-2025"]') }}
+        os: ${{ fromJSON(inputs.macos && inputs.extra-checks && '["ubuntu-24.04", "windows-2025", "macos-latest"]' || '["ubuntu-24.04", "windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -180,18 +133,17 @@ jobs:
   # Opens the app on a virtual screen, and attaches pictures of it.
   pictures:
     needs: plan
-    if: needs.plan.outputs.checks == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y xvfb mesa-vulkan-drivers fonts-noto-cjk libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 imagemagick
+      - run: sudo apt-get update && sudo apt-get install -y xvfb xdotool mesa-vulkan-drivers fonts-noto-cjk libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 imagemagick
       - run: cargo build
       - name: Take pictures
         run: |
-          mkdir -p pictures
+          mkdir -p pictures/readme
           picture() {
             local name=$1; shift
             NAME="$name" xvfb-run -a -s '-screen 0 1280x860x24' bash -c '
@@ -199,6 +151,10 @@ jobs:
               sleep 15
               kill -0 $app || { echo "::error::The app ended by itself."; exit 1; }
               import -window root "pictures/$NAME.png"
+              # Only the window, for the README.
+              window=$(xdotool search --onlyvisible --name "XML Editor" | tail -n 1)
+              import -window "${window:-none}" "pictures/readme/$NAME.png" \
+                || echo "::warning::There is no README screenshot of $NAME."
               kill $app' _ "$@"
           }
           picture table assets/tests/orders.xml
@@ -212,10 +168,45 @@ jobs:
           name: pictures
           path: pictures
 
+  # Puts the pictures of the app in the README. The only job that commits to the branch.
+  screenshots:
+    needs: [check, pictures]
+    if: inputs.screenshots && github.ref_type == 'branch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      # The newest commit of the branch, which may have moved on during the checks.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: pictures
+          path: ${{ runner.temp }}/pictures
+      - name: Commit the screenshots
+        env:
+          ACTOR: ${{ github.actor }}
+          ACTOR_ID: ${{ github.actor_id }}
+        run: |
+          mkdir -p docs/screenshots
+          cp "$RUNNER_TEMP"/pictures/readme/{table,compare}.png docs/screenshots/
+          git add docs/screenshots
+          if git diff --cached --quiet; then
+            echo '::notice::The screenshots are the same as before.'
+            exit 0
+          fi
+          # In the name of whoever started the run.
+          git config user.name "$ACTOR"
+          git config user.email "$ACTOR_ID+$ACTOR@users.noreply.github.com"
+          git commit -m 'Update screenshots'
+          git pull --rebase origin "$GITHUB_REF_NAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"
+
   # Opens, compares and changes files that are larger than the memory of the runner.
   big-file:
     needs: plan
-    if: inputs.big-file != '0'
+    if: inputs.extra-checks
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -225,7 +216,8 @@ jobs:
       - run: cargo build --release --example bigfile
       - name: Make the files
         env:
-          WANTED: ${{ inputs.big-file }}
+          # In GB. Less if the disk has no room for three such files.
+          WANTED: 20
         run: |
           # Tools of the runner that this does not need.
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
@@ -363,8 +355,8 @@ jobs:
   release:
     needs: [plan, check, pictures, big-file, build]
     if: >-
-      !cancelled() && inputs.mode == 'Publish release' && needs.build.result == 'success'
-      && !contains(needs.*.result, 'failure')
+      !cancelled() && needs.build.result == 'success'
+      && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-24.04
     permissions:
       contents: write

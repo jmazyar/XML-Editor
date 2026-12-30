@@ -13,12 +13,16 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/jmazyar/XML-Editor/releases/latest"><img alt="Download" height="50" src="https://img.shields.io/badge/%E2%AC%87%20Download-16A34A?style=for-the-badge&logo=github&logoColor=white"></a>
+  <a href="#download"><img alt="Download" height="50" src="https://img.shields.io/badge/%E2%AC%87%20Download-16A34A?style=for-the-badge&logo=github&logoColor=white"></a>
 </p>
 
 <p align="center">
   <a href="https://github.com/sponsors/jmazyar"><img alt="Sponsor" src="https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white"></a>
   <a href="https://paypal.me/JMazyar"><img alt="Donate with PayPal" src="https://img.shields.io/badge/PayPal-003087?style=for-the-badge&logo=paypal&logoColor=white"></a>
+</p>
+
+<p align="center">
+  <img alt="An XML file shown as a table" src="docs/screenshots/table.png" width="900">
 </p>
 
 > [!NOTE]
@@ -27,6 +31,7 @@
 ## Contents
 
 - [Features](#features)
+- [Download](#download)
 - [Opening a file](#opening-a-file)
 - [Working with tables](#working-with-tables)
 - [Editing and saving](#editing-and-saving)
@@ -47,6 +52,22 @@
 - **Fast comparison** of two files of any size: XML, text, CSV, JSON, logs, and more. Copy differences from one file to the other, or edit them.
 - **Portable.** No installer, no settings folder, and no list of recent files.
 - Light and dark themes that follow your system, or a fixed choice.
+
+## Download
+
+| System | Download | For |
+| --- | --- | --- |
+| **Windows 10 and 11** | [x64](https://github.com/jmazyar/XML-Editor/releases/latest/download/xml-editor-windows-x64.exe) | Most Windows PCs |
+| **Windows 11 on ARM** | [ARM64](https://github.com/jmazyar/XML-Editor/releases/latest/download/xml-editor-windows-arm64.exe) | Surface Pro X and other ARM devices |
+| **Linux** | [x64](https://github.com/jmazyar/XML-Editor/releases/latest/download/xml-editor-linux-x64.tar.gz) | Most Linux PCs |
+| **Linux on ARM** | [ARM64](https://github.com/jmazyar/XML-Editor/releases/latest/download/xml-editor-linux-arm64.tar.gz) | Raspberry Pi 4 and later, ARM laptops |
+| **macOS 11 and later** | [Universal](https://github.com/jmazyar/XML-Editor/releases/latest/download/xml-editor-macos-universal.zip) | Apple silicon and Intel Macs |
+
+The links always give the newest files. If one does not work, the [newest release](https://github.com/jmazyar/XML-Editor/releases/latest) has no file for that system.
+
+- **Windows:** open the downloaded file. If SmartScreen shows a warning, because the file is new and unsigned, choose **More info**, then **Run anyway**.
+- **Linux:** extract the archive and run `./xml-editor`.
+- **macOS:** extract the ZIP file. The first time, Control-click the app and choose **Open**.
 
 ## Opening a file
 
@@ -102,6 +123,10 @@ Each tool, and **Replace**, asks for the name of a new file and leaves the open 
 **Undo** does not cover these tools, so keep the original until you have looked at the result. Sorting needs free disk space of up to twice the size of the file. Removing duplicates needs memory for every different row, about 40 MB for a million.
 
 ## Comparing two files
+
+<p align="center">
+  <img alt="Two files compared side by side" src="docs/screenshots/compare.png" width="900">
+</p>
 
 Drop two files on the window together, or choose **Tools → Compare files** and pick them. Then choose **Compare**.
 
