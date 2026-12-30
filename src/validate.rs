@@ -501,6 +501,11 @@ impl Validator {
         match &self.schema.types[frame.kind].inside {
             Inside::Anything => {}
             Inside::Text(_) => {
+                // Most texts have neither, and are looked through only once.
+                if memchr::memchr2(b'&', b'\r', bytes).is_none() {
+                    self.texts.push_str(&decoded(self.encoding, bytes));
+                    return;
+                }
                 let bytes = line_breaks(bytes);
                 let bytes = bytes.as_ref();
                 if is_data {
