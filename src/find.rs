@@ -142,6 +142,8 @@ impl Matcher {
     /// With `case`, small and capital letters differ. `whole` is for values that
     /// are equal to `find`.
     pub fn new(find: &str, case: bool, whole: bool) -> Self {
+        // Without letters, small and capital ones are the same.
+        let case = case || find.bytes().all(|b| b.is_ascii() && !b.is_ascii_alphabetic());
         let find = if case {
             find.to_owned()
         } else {

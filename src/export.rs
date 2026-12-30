@@ -1,7 +1,7 @@
 //! Writes the rows of a table in other formats, always in UTF-8.
 
 use crate::find::leaves;
-use crate::rows::{Encoding, attributes_in, decode, name_in, unescape};
+use crate::rows::{Encoding, attributes_in, decode, name_in, text_in};
 use crate::scan::{Kind, Scanner};
 use crate::stream::Rows;
 use crate::tools::Counted;
@@ -136,7 +136,7 @@ fn node_of(encoding: Encoding, row: &[u8]) -> io::Result<Node> {
     let _ = Scanner::new(0).feed(row, |token| {
         let range = token.start as usize..token.end as usize;
         if let Some(last) = open.last_mut() {
-            last.text += &unescape(&decode(encoding, &row[from..range.start]));
+            last.text += &text_in(encoding, &row[from..range.start]);
         }
         from = range.end;
         let tag = &row[range];

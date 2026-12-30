@@ -775,8 +775,7 @@ impl Grid {
                 (at.x < edge).then_some((row.number, column))
             });
         if let Some(under) = under
-            && pressed.is_none()
-            && (response.clicked() || response.secondary_clicked())
+            && (response.secondary_clicked() || response.clicked() && pressed.is_none())
         {
             self.commit(setting.edits, setting.table.encoding());
             self.selected = under;
@@ -1193,9 +1192,12 @@ impl Grid {
                     .inner
             });
             let (ok, cancel) = shown.inner;
-            if ok {
+            // A click beside the window takes the text over, as in a cell. The
+            // first one only closes the menu of the text, if it is open.
+            let beside = shown.backdrop_response.clicked();
+            if ok || beside && !shown.any_popup_open {
                 self.commit(setting.edits, encoding);
-            } else if cancel || shown.should_close() {
+            } else if cancel || !beside && shown.should_close() {
                 self.editing = None;
             }
             return;

@@ -1,5 +1,6 @@
 //! Reads the rows that are on screen, and finds the table to show first.
 
+use crate::check::is_name;
 use crate::index::Index;
 use crate::letters::{self, Letters};
 use crate::scan::{Kind, Scanner, Token};
@@ -21,12 +22,23 @@ const KEPT: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
-    /// Also right for ASCII.
     Utf8,
-    /// Also used for ISO-8859-1, as browsers do.
+    /// Read as UTF-8, but only written with plain letters.
+    Ascii,
     Windows1252,
+    /// Read as Windows-1252, as browsers do. What only that has is not written.
+    Latin1,
     /// Another one with one byte for a letter, by what its upper half means.
     Other(&'static Letters),
+    /// The same for one that is read as its relative of Windows.
+    Iso(&'static Letters),
+}
+
+impl Encoding {
+    /// Whether it is read as UTF-8.
+    pub(crate) fn is_utf8(self) -> bool {
+        matches!(self, Self::Utf8 | Self::Ascii)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +69,8 @@ pub struct Cell {
     pub value: Value,
     /// None if the value can't be changed as a whole.
     pub slot: Option<Slot>,
+    /// It has references that only a DTD explains, which are shown as they are.
+    pub references: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,8 +154,13 @@ pub(crate) fn encoding_of(bytes: &[u8]) -> io::Result<Encoding> {
         .and_then(|h| h.split(['"', '\'']).nth(1))
         .unwrap_or("utf-8");
     match declared {
-        "utf-8" | "utf8" | "us-ascii" | "ascii" => Ok(Encoding::Utf8),
-        "windows-1252" | "cp1252" | "iso-8859-1" | "latin1" => Ok(Encoding::Windows1252),
+        "utf-8" | "utf8" => Ok(Encoding::Utf8),
+        "us-ascii" | "ascii" => Ok(Encoding::Ascii),
+        "windows-1252" | "cp1252" => Ok(Encoding::Windows1252),
+        "iso-8859-1" | "latin1" => Ok(Encoding::Latin1),
+        "iso-8859-9" | "latin5" | "iso-8859-11" | "tis-620" => letters::named(declared)
+            .map(Encoding::Iso)
+            .ok_or_else(|| invalid("This encoding is not supported yet.")),
         other => letters::named(other).map(Encoding::Other).ok_or_else(|| {
             invalid(&format!("The encoding {other} is not supported yet."))
         }),
@@ -357,7 +376,15 @@ fn parse_some(encoding: Encoding, base: u64, bytes: &[u8], only_one: bool) -> Ve
     if ended.is_continue() {
         let rest = parser.text_from..bytes.len();
         if parser.depth == 0 {
+            let start = trimmed(bytes, rest.clone()).start;
             parser.gap(rest);
+            // A row whose start tag alone did not fit.
+            if let [b'<', first, ..] = bytes[start..]
+                && !b"!?/".contains(&first)
+            {
+                parser.open(start..bytes.len(), false);
+                parser.finish_row(None);
+            }
         } else {
             // The last row did not fit.
             let text = &bytes[rest.clone()];
@@ -385,6 +412,8 @@ struct Element {
     other: bool,
     /// The pieces of text in it that are not blank.
     pieces: Vec<Range<usize>>,
+    /// See [`Cell`].
+    references: bool,
 }
 
 struct Parser<'a> {
@@ -462,6 +491,7 @@ impl Parser<'_> {
             if !trimmed.is_empty() {
                 element.pieces.push(trimmed);
             }
+            element.references |= has_own_reference(&bytes[range.clone()]);
             element.text.push_str(&text_in(encoding, &bytes[range]));
         } else {
             element.pieces.push(range.clone());
@@ -486,6 +516,7 @@ impl Parser<'_> {
                 children: 0,
                 other: false,
                 pieces: Vec::new(),
+                references: false,
             };
             if self.depth == 0 {
                 self.cells = self.attribute_cells(&element, "@");
@@ -517,6 +548,7 @@ impl Parser<'_> {
 
     fn attribute_cells(&self, element: &Element, prefix: &str) -> Vec<Cell> {
         let at = self.base + element.tag.start as u64;
+        let tag = &self.bytes[element.tag.clone()];
         let cells = element.attributes.iter().map(|attribute| Cell {
             column: format!("{prefix}{}", attribute.name),
             value: Value::Text(attribute.value.clone()),
@@ -524,6 +556,7 @@ impl Parser<'_> {
                 start: at + attribute.range.start as u64,
                 end: at + attribute.range.end as u64,
             }),
+            references: has_own_reference(&tag[attribute.range.clone()]),
         });
         cells.collect()
     }
@@ -578,6 +611,7 @@ impl Parser<'_> {
                 Value::Text(child.text.trim().to_owned())
             },
             slot,
+            references: child.references,
         });
     }
 
@@ -601,6 +635,7 @@ impl Parser<'_> {
                 column: "#text".into(),
                 value: Value::Text(own.to_owned()),
                 slot: text,
+                references: row.references,
             });
         }
         self.rows.push(Row {
@@ -693,7 +728,7 @@ pub(crate) fn decode(encoding: Encoding, bytes: &[u8]) -> String {
 
 /// The same, without a copy if the bytes are right as they are.
 pub(crate) fn decoded(encoding: Encoding, bytes: &[u8]) -> Cow<'_, str> {
-    if matches!(encoding, Encoding::Utf8) || bytes.is_ascii() {
+    if encoding.is_utf8() || bytes.is_ascii() {
         return String::from_utf8_lossy(bytes);
     }
     Cow::Owned(bytes.iter().map(|&b| letter(encoding, b)).collect())
@@ -714,13 +749,18 @@ pub(crate) fn encode(encoding: Encoding, text: &str) -> Vec<u8> {
     match encoding {
         Encoding::Utf8 => text.as_bytes().to_vec(),
         _ => {
+            let from = match encoding {
+                Encoding::Ascii => None,
+                Encoding::Latin1 | Encoding::Iso(_) => Some(0xA0),
+                _ => Some(0x80),
+            };
             let mut out = Vec::with_capacity(text.len());
             for c in text.chars() {
                 if c.is_ascii() {
                     out.push(c as u8);
                     continue;
                 }
-                match (0x80..=0xFF).find(|&b| letter(encoding, b) == c) {
+                match from.and_then(|from| (from..=0xFF).find(|&b| letter(encoding, b) == c)) {
                     Some(byte) => out.push(byte),
                     None => out.extend(format!("&#{};", c as u32).into_bytes()),
                 }
@@ -733,7 +773,7 @@ pub(crate) fn encode(encoding: Encoding, text: &str) -> Vec<u8> {
 /// What a byte means in an encoding with one byte for a letter.
 fn letter(encoding: Encoding, byte: u8) -> char {
     match encoding {
-        Encoding::Other(letters) if byte >= 0x80 => letters[byte as usize - 0x80],
+        Encoding::Other(letters) | Encoding::Iso(letters) if byte >= 0x80 => letters[byte as usize - 0x80],
         _ => windows_1252(byte),
     }
 }
@@ -748,6 +788,19 @@ fn windows_1252(byte: u8) -> char {
         0x80..=0x9F => HIGH[byte as usize - 0x80],
         _ => byte as char,
     }
+}
+
+/// Whether a reference with this name is not one that XML itself has.
+pub(crate) fn is_own(name: &[u8]) -> bool {
+    is_name(name) && !matches!(name, b"amp" | b"lt" | b"gt" | b"quot" | b"apos")
+}
+
+/// Whether there is a reference that only a DTD explains.
+pub(crate) fn has_own_reference(bytes: &[u8]) -> bool {
+    memchr::memchr_iter(b'&', bytes).any(|at| {
+        let rest = &bytes[at + 1..];
+        memchr::memchr(b';', rest).is_some_and(|end| is_own(&rest[..end]))
+    })
 }
 
 /// Replaces references, as in `AT&amp;T`. Unknown ones stay as they are.
@@ -906,6 +959,13 @@ mod tests {
         assert_eq!((end, close), (Some(rows[at].offset), None));
         assert!(!rows[at].partial);
         assert_eq!(text(&rows[at], "a").unwrap(), "2");
+        // Not even its start tag fits.
+        let xml = format!("<t><r a='1' b='{filler}'/><r><a>2</a></r></t>");
+        let file = Temp::new("huge-tag", xml);
+        let (rows, at) = self::table(&file.0).row(0).unwrap();
+        assert!(rows[at].partial);
+        assert_eq!(rows[at].name, "r");
+        assert_eq!(text(&rows[at], "@a").unwrap(), "1");
     }
 
     #[test]

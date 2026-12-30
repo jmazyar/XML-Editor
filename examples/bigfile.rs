@@ -310,7 +310,7 @@ fn tools(from: &Path, to: &Path) -> Result {
         report(what, began);
     }
 
-    let schema = from.with_extension("xsd");
+    let schema = to.with_extension("bigfile.xsd");
     std::fs::write(&schema, SCHEMA)?;
     let began = Instant::now();
     let checked = validate(from, start.encoding, &schema, &mut |_| true)?;

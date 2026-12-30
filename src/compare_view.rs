@@ -108,6 +108,7 @@ impl CompareView {
         self.error = None;
         self.notice = None;
         self.detail = None;
+        self.editing = None;
         self.merge.clear();
         self.list = Scroll::default();
         self.selected = 0;
@@ -303,7 +304,8 @@ impl CompareView {
         let Some(stamps) = self.stamps else {
             return;
         };
-        if self.merge.is_empty() || !self.saving.is_empty() {
+        // A difference that is being edited would be at another place then.
+        if self.merge.is_empty() || !self.saving.is_empty() || self.editing.is_some() {
             return;
         }
         let paths = [self.compared[0].as_path(), self.compared[1].as_path()];
@@ -414,6 +416,7 @@ impl CompareView {
         if listed == 0 {
             return;
         }
+        let before = self.selected;
         if keys {
             // F8 and Shift+F8 go to the next and the previous one.
             let (steps, back) = ui.input(|i| (i.num_presses(Key::F8), i.modifiers.shift));
@@ -427,7 +430,6 @@ impl CompareView {
             self.changes(ui);
         }
         let height = (ui.available_height() * 0.32).max(4.0 * ROW);
-        let before = self.selected;
         self.list(ui, height, listed, keys);
         ui.add_space(6.0);
         if self.selected != before || self.detail_is_old() {

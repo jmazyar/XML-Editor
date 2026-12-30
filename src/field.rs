@@ -7,9 +7,13 @@ use egui::{Key, KeyboardShortcut, Modifiers, PointerButton, Popup, Response, Ui,
 /// Shows a text field, and its menu after a click with the right button.
 pub fn show(ui: &mut Ui, edit: egui::TextEdit<'_>) -> Response {
     let ctx = ui.ctx().clone();
-    // A click in the menu must not take the keyboard away from the field.
+    // A click in its own menu must not take the keyboard away from the field.
+    let own = egui::Id::unique("menu of a text field");
+    let is_open = ctx
+        .data(|d| d.get_temp::<egui::Id>(own))
+        .is_some_and(|menu| Popup::is_id_open(&ctx, menu));
     let before = ctx.options(|o| o.input_options.surrender_focus_on);
-    if Popup::is_any_open(&ctx) {
+    if is_open {
         ctx.options_mut(|o| o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Never);
     }
     let output = edit.show(ui);
@@ -74,7 +78,12 @@ pub fn show(ui: &mut Ui, edit: egui::TextEdit<'_>) -> Response {
     });
 
     // Escape closes only the menu, and the keyboard stays with the field.
-    let keep = response.context_menu_opened()
+    let is_open = response.context_menu_opened();
+    if is_open {
+        let menu = Popup::default_response_id(&response);
+        ctx.data_mut(|d| d.insert_temp(own, menu));
+    }
+    let keep = is_open
         || chosen
         || was_open && ctx.memory(|m| m.focused().is_none());
     if keep && !response.has_focus() {

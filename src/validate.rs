@@ -12,6 +12,7 @@ use crate::schema::{
     resolve, scope_in,
 };
 use crate::simple::{built_in, quoted};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read};
@@ -500,6 +501,8 @@ impl Validator {
         match &self.schema.types[frame.kind].inside {
             Inside::Anything => {}
             Inside::Text(_) => {
+                let bytes = line_breaks(bytes);
+                let bytes = bytes.as_ref();
                 if is_data {
                     self.texts.push_str(&decoded(self.encoding, bytes));
                 } else {
@@ -629,6 +632,22 @@ impl Visitor for Validator {
     fn is_over(&self) -> bool {
         self.kept.len() >= MOST
     }
+}
+
+/// A line break is one letter, however the file writes it.
+fn line_breaks(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if memchr::memchr(b'\r', bytes).is_none() {
+        return Cow::Borrowed(bytes);
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    for (n, &byte) in bytes.iter().enumerate() {
+        if byte != b'\r' {
+            out.push(byte);
+        } else if bytes.get(n + 1) != Some(&b'\n') {
+            out.push(b'\n');
+        }
+    }
+    Cow::Owned(out)
 }
 
 #[cfg(test)]
@@ -786,6 +805,11 @@ mod tests {
         assert_eq!(check("<book><section><section id='1'><section/></section></section></book>"), 0);
         assert_eq!(check("<book><section><section><other/></section></section></book>"), 1);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn line_breaks_are_one_letter() {
+        assert_eq!(*line_breaks(b"a\r\nb\rc\n"), *b"a\nb\nc\n");
     }
 
     #[test]

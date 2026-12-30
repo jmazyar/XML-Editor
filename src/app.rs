@@ -198,7 +198,8 @@ struct Job {
 enum Dialog {
     /// There are changes that were not saved.
     Unsaved(Leave),
-    Error(String),
+    /// What did not work, and why.
+    Error(&'static str, String),
     /// With the text typed so far.
     GoTo(String),
     About,
@@ -355,7 +356,7 @@ impl App {
                     Ok(()) => self.leave_now(ctx, Leave::Exit),
                     Err(_) => {
                         let text = "The new build is in place. Close the app and start it again.";
-                        self.dialog = Some(Dialog::Error(text.into()));
+                        self.dialog = Some(Dialog::Error("The app did not start again", text.into()));
                     }
                 }
             }
@@ -420,7 +421,7 @@ impl App {
                     then,
                 });
             }
-            Err(error) => self.dialog = Some(Dialog::Error(not_saved(&target, &error))),
+            Err(error) => self.dialog = Some(Dialog::Error(NOT_SAVED, not_saved(&target, &error))),
         }
     }
 
@@ -478,7 +479,7 @@ impl App {
                     self.leave_now(ctx, leave);
                 }
             }
-            Err(error) => self.dialog = Some(Dialog::Error(not_saved(&job.target, &error))),
+            Err(error) => self.dialog = Some(Dialog::Error(NOT_SAVED, not_saved(&job.target, &error))),
         }
         ctx.request_repaint();
     }
@@ -496,7 +497,7 @@ impl App {
             document.read_again();
         }
         if let Err(error) = job.saving.finish(self.backup) {
-            self.dialog = Some(Dialog::Error(not_saved(&job.target, &error)));
+            self.dialog = Some(Dialog::Error(NOT_SAVED, not_saved(&job.target, &error)));
             return;
         }
         let (opens, notice) = match &job.purpose {
@@ -568,7 +569,7 @@ impl App {
                     then: None,
                 });
             }
-            Err(error) => self.dialog = Some(Dialog::Error(not_saved(&target, &error))),
+            Err(error) => self.dialog = Some(Dialog::Error(NOT_SAVED, not_saved(&target, &error))),
         }
     }
 
@@ -585,7 +586,7 @@ impl App {
                     then: None,
                 });
             }
-            Err(error) => self.dialog = Some(Dialog::Error(not_saved(&target, &error))),
+            Err(error) => self.dialog = Some(Dialog::Error(NOT_SAVED, not_saved(&target, &error))),
         }
     }
 
@@ -718,7 +719,7 @@ impl App {
                     ctx.request_repaint();
                     self.dialog = Some(match result {
                         Ok(report) => Dialog::Validated(report),
-                        Err(error) => Dialog::Error(error.to_string()),
+                        Err(error) => Dialog::Error("The file was not checked", error.to_string()),
                     });
                 }
             }
@@ -989,27 +990,15 @@ impl App {
                 }
             });
             ui.menu_button("View", |ui| {
-                if ui
-                    .selectable_label(self.view == View::Table, "Table")
-                    .clicked()
-                {
+                if choice(ui, true, self.view == View::Table, "Table", None) {
                     self.view = View::Table;
-                    ui.close();
                 }
-                if ui
-                    .selectable_label(self.view == View::Compare, "Compare")
-                    .clicked()
-                {
+                if choice(ui, true, self.view == View::Compare, "Compare", None) {
                     self.show_compare();
-                    ui.close();
                 }
                 ui.separator();
-                let text = if self.nested {
-                    "Close all nested elements"
-                } else {
-                    "Open all nested elements in the rows"
-                };
-                if item(ui, has_table, text, &NESTED) {
+                let text = "Open all nested elements in the rows";
+                if choice(ui, has_table, self.nested, text, Some(&NESTED)) {
                     self.nested = !self.nested;
                 }
                 ui.separator();
@@ -1018,9 +1007,8 @@ impl App {
                     (ThemePreference::Light, "Light theme"),
                     (ThemePreference::Dark, "Dark theme"),
                 ] {
-                    if ui.selectable_label(self.theme == theme, name).clicked() {
+                    if choice(ui, true, self.theme == theme, name, None) {
                         self.set_theme(ui.ctx(), theme);
-                        ui.close();
                     }
                 }
             });
@@ -1240,10 +1228,10 @@ impl App {
                 });
                 shown.inner || shown.should_close() || then.is_some()
             }
-            Some(Dialog::Error(text)) => {
+            Some(Dialog::Error(what, text)) => {
                 let shown = egui::Modal::new(Id::unique("error")).show(ctx, |ui| {
                     ui.set_width(380.0);
-                    ui.heading("The file was not saved");
+                    ui.heading(*what);
                     ui.add_space(6.0);
                     ui.label(text.as_str());
                     ui.add_space(8.0);
@@ -1464,7 +1452,17 @@ impl App {
             _ => {}
         }
         match then {
-            Some((true, leave)) => self.save(None, Some(leave)),
+            Some((true, leave)) => {
+                if let Some(document) = &mut self.document {
+                    document.commit();
+                }
+                // Nothing may have been changed after all.
+                if self.document.as_ref().is_some_and(Document::unsaved) {
+                    self.save(None, Some(leave));
+                } else {
+                    self.leave_now(ctx, leave);
+                }
+            }
             Some((false, leave)) => self.leave_now(ctx, leave),
             None => {}
         }
@@ -1524,6 +1522,43 @@ const BADGES: [(&str, &str, egui::Color32, &str); 4] = [
     ),
 ];
 
+/// A menu item with a check mark if it is chosen, and room for one if not.
+fn choice(
+    ui: &mut Ui,
+    enabled: bool,
+    chosen: bool,
+    text: &str,
+    keys: Option<&KeyboardShortcut>,
+) -> bool {
+    let button = |ui: &mut Ui| {
+        let mark = egui::IdSalt::new("mark");
+        let room = egui::Atom::custom(mark, egui::vec2(12.0, 12.0));
+        let mut button = egui::Button::new((room, text));
+        if let Some(keys) = keys {
+            button = button.shortcut_text(ui.ctx().format_shortcut(keys));
+        }
+        let shown = button.atom_ui(ui);
+        if chosen && let Some(rect) = shown.rect(mark) {
+            let color = ui.style().interact(&shown.response).text_color();
+            let points = [(-4.5, 0.5), (-1.5, 3.5), (4.5, -3.5)];
+            let points = points.map(|(x, y)| rect.center() + egui::vec2(x, y));
+            let line = egui::Stroke::new(2.0, color);
+            ui.painter().line(points.to_vec(), line);
+        }
+        let response = shown.response;
+        response.widget_info(|| {
+            let kind = egui::Role::Button;
+            egui::WidgetInfo::selected(kind, ui.is_enabled(), chosen, text)
+        });
+        response
+    };
+    let clicked = ui.add_enabled(enabled, button).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
 /// A small label in two colors, which opens a page in the browser.
 fn badge(ui: &mut Ui, left: &str, right: &str, color: egui::Color32, page: &str) {
     const SPACE: f32 = 6.0;
@@ -1562,6 +1597,8 @@ fn badge(ui: &mut Ui, left: &str, right: &str, color: egui::Color32, page: &str)
         ui.ctx().open_url(egui::OpenUrl::new_tab(page));
     }
 }
+
+const NOT_SAVED: &str = "The file was not saved";
 
 fn not_saved(target: &Path, error: &std::io::Error) -> String {
     format!(
@@ -1622,13 +1659,24 @@ impl eframe::App for App {
         if self.dialog.is_none() && !busy {
             self.shortcuts(&ctx);
         }
+        // In the table, the keys are not also for a button that Tab went to.
+        let in_table = self.view == View::Table
+            && self.dialog.is_none()
+            && !busy
+            && !egui::Popup::is_any_open(&ctx)
+            && !ctx.text_edit_focused();
+        let not_typing = |d: &Document| !d.levels[d.current].grid.is_editing();
+        if in_table && self.document.as_ref().is_some_and(not_typing) {
+            ctx.memory_mut(|m| m.stop_text_input());
+        }
         self.set_title(&ctx);
         let fill = ui.visuals().panel_fill;
         Panel::top("menus")
             .frame(Frame::NONE.fill(fill))
             .show(ui, |ui| self.menus(ui));
         // Keys belong to a dialog or a text field before the tables.
-        let keys = self.dialog.is_none() && !busy && !ctx.text_edit_focused();
+        let popup = egui::Popup::is_any_open(&ctx);
+        let keys = self.dialog.is_none() && !busy && !popup && !ctx.text_edit_focused();
         egui::CentralPanel::no_frame()
             .frame(Frame::NONE.fill(fill))
             .show(ui, |ui| match self.view {

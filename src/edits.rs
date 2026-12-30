@@ -4,11 +4,13 @@
 //! stays as it is, and its index stays right. What is in the file and what was
 //! changed only come together on screen, and when the file is written.
 
-use crate::rows::{Cell, Encoding, Row, Slot, Value, encode, parse};
+use crate::rows::{Cell, Encoding, Row, Slot, Value, encode, is_own, parse};
 use crate::save::copy;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
+use std::sync::Arc;
 
 /// Where a change is. What is added at a place goes before what is replaced
 /// there.
@@ -40,7 +42,8 @@ pub struct Added {
     pub after: u64,
     /// The space between two rows.
     gap: Vec<u8>,
-    pub rows: Vec<Vec<u8>>,
+    /// Shared with the steps for undoing.
+    pub rows: Vec<Arc<Vec<u8>>>,
 }
 
 /// What was at a place before, or after, a step.
@@ -101,9 +104,11 @@ fn patch(
         None if column == "#text" => Some(row.text.ok_or(NOT_SIMPLE)?),
         None => None,
     };
+    let old = text_of(cell.filter(|cell| cell.references)).unwrap_or("");
+    let written = |attribute| escape_like(text, attribute, old);
     match slot {
-        Some(Slot::Text { start, end }) => Ok(replace(start, end, escape(text, false))),
-        Some(Slot::Attribute { start, end }) => Ok(replace(start, end, escape(text, true))),
+        Some(Slot::Text { start, end }) => Ok(replace(start, end, written(false))),
+        Some(Slot::Attribute { start, end }) => Ok(replace(start, end, written(true))),
         Some(Slot::Empty { at }) => {
             let name = if column == "#text" { &row.name } else { column };
             let markup = if text.is_empty() {
@@ -132,7 +137,8 @@ fn patch(
 
 pub(crate) fn escape(text: &str, attribute: bool) -> String {
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
@@ -142,11 +148,26 @@ pub(crate) fn escape(text: &str, attribute: bool) -> String {
             // Plain ones would be read back as spaces.
             '\n' if attribute => out.push_str("&#10;"),
             '\t' if attribute => out.push_str("&#9;"),
+            // A line end of Windows, which XML reads as a plain one.
+            '\r' if !attribute && chars.peek() == Some(&'\n') => out.push(c),
             '\r' => out.push_str("&#13;"),
             '\n' | '\t' => out.push(c),
             // XML has no place for these.
             '\0'..='\x1F' | '\u{FFFE}' | '\u{FFFF}' => {}
             _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The same, but references in `old` that only a DTD explains stay references.
+pub(crate) fn escape_like(text: &str, attribute: bool, old: &str) -> String {
+    let mut out = escape(text, attribute);
+    for part in old.split('&').skip(1) {
+        if let Some((name, _)) = part.split_once(';')
+            && is_own(name.as_bytes())
+        {
+            out = out.replace(&format!("&amp;{name};"), &format!("&{name};"));
         }
     }
     out
@@ -330,13 +351,13 @@ impl Edits {
                 }
             }
         };
-        added.rows.insert(0, xml);
+        added.rows.insert(0, Arc::new(xml));
         self.set(key, Some(Change::Added(added)));
         Ok(())
     }
 
     /// Changes the list of added rows at `key`.
-    fn change_added(&mut self, key: &Key, change: impl FnOnce(&mut Vec<Vec<u8>>)) {
+    fn change_added(&mut self, key: &Key, change: impl FnOnce(&mut Vec<Arc<Vec<u8>>>)) {
         let Some(Change::Added(added)) = self.changes.get(key) else {
             return;
         };
@@ -348,7 +369,7 @@ impl Edits {
 
     pub fn added_row(&self, key: &Key, number: usize) -> Option<Vec<u8>> {
         match self.changes.get(key) {
-            Some(Change::Added(added)) => added.rows.get(number).cloned(),
+            Some(Change::Added(added)) => added.rows.get(number).map(|row| row.to_vec()),
             _ => None,
         }
     }
@@ -356,7 +377,7 @@ impl Edits {
     /// Adds a row after an added one.
     pub fn copy_added(&mut self, key: &Key, number: usize, xml: Vec<u8>) {
         self.change_added(key, |rows| {
-            rows.insert((number + 1).min(rows.len()), xml);
+            rows.insert((number + 1).min(rows.len()), Arc::new(xml));
         });
     }
 
@@ -390,7 +411,8 @@ impl Edits {
         }
         let patch = patch(encoding, &row, cell, column, text)?;
         self.change_added(key, |rows| {
-            drop(rows[number].splice(patch.key.at as usize..patch.end as usize, patch.bytes));
+            let range = patch.key.at as usize..patch.end as usize;
+            drop(Arc::make_mut(&mut rows[number]).splice(range, patch.bytes));
         });
         Ok(())
     }
@@ -398,7 +420,11 @@ impl Edits {
     /// A part of the file with its changes, such as one row for a copy of it.
     pub fn read(&self, file: &mut File, from: u64, to: u64) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
-        self.write(file, from, to, &mut out, &mut |_| true)?;
+        // What was added right at `from` belongs to the row before.
+        let changes = self
+            .effective(from, to)
+            .filter(|&(at, _, change)| at > from || !matches!(change, Change::Added(_)));
+        apply(changes, file, from..to, &mut out, &mut |_| true)?;
         Ok(out)
     }
 
@@ -425,39 +451,18 @@ impl Edits {
         })
     }
 
-    /// Writes `from..to` of the file with its changes. `progress` gets the
-    /// position in the file, and stops the work by returning false. Returns
+    /// Writes the file, which is `len` long, with its changes. `progress` gets
+    /// the position in the file, and stops the work by returning false. Returns
     /// how much was written.
     pub fn write(
         &self,
         file: &mut File,
-        from: u64,
-        to: u64,
+        len: u64,
         out: &mut dyn Write,
         progress: &mut dyn FnMut(u64) -> bool,
     ) -> io::Result<u64> {
-        let mut written = 0;
-        let mut at = from;
-        for (start, end, change) in self.effective(from, to) {
-            written += copy(file, at..start, out, progress)?;
-            let mut add = |bytes: &[u8]| {
-                written += bytes.len() as u64;
-                out.write_all(bytes)
-            };
-            match change {
-                Change::Value { bytes, .. } => add(bytes)?,
-                Change::Deleted { .. } => {}
-                Change::Added(added) => {
-                    for row in &added.rows {
-                        add(row)?;
-                        add(&added.gap)?;
-                    }
-                }
-            }
-            at = end;
-        }
-        written += copy(file, at..to, out, progress)?;
-        Ok(written)
+        // In a file that is cut off, rows may be added at its very end.
+        apply(self.effective(0, u64::MAX), file, 0..len, out, progress)
     }
 
     /// Where a position of the file is after saving, or None if it is deleted.
@@ -480,6 +485,38 @@ impl Edits {
         }
         Some(moved)
     }
+}
+
+/// Writes a part of the file with `changes`, which are in order.
+fn apply<'a>(
+    changes: impl Iterator<Item = (u64, u64, &'a Change)>,
+    file: &mut File,
+    part: Range<u64>,
+    out: &mut dyn Write,
+    progress: &mut dyn FnMut(u64) -> bool,
+) -> io::Result<u64> {
+    let mut written = 0;
+    let mut at = part.start;
+    for (start, end, change) in changes {
+        written += copy(file, at..start, out, progress)?;
+        let mut add = |bytes: &[u8]| {
+            written += bytes.len() as u64;
+            out.write_all(bytes)
+        };
+        match change {
+            Change::Value { bytes, .. } => add(bytes)?,
+            Change::Deleted { .. } => {}
+            Change::Added(added) => {
+                for row in &added.rows {
+                    add(row)?;
+                    add(&added.gap)?;
+                }
+            }
+        }
+        at = end;
+    }
+    written += copy(file, at..part.end, out, progress)?;
+    Ok(written)
 }
 
 impl Clone for Edits {
@@ -571,7 +608,7 @@ mod tests {
             let len = XML.len() as u64;
             let written = self
                 .edits
-                .write(&mut self.file, 0, len, &mut out, &mut |_| true)
+                .write(&mut self.file, len, &mut out, &mut |_| true)
                 .unwrap();
             assert_eq!(written, out.len() as u64);
             String::from_utf8(out).unwrap()
@@ -675,7 +712,55 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_leaves_out_what_was_added_before() {
+        let mut s = Setup::new("copy-after");
+        s.add(0, "<r/>");
+        let (from, to) = (s.rows[1].offset, s.rows[1].close.unwrap());
+        let copy = s.edits.read(&mut s.file, from, to).unwrap();
+        assert_eq!(copy, b"<r id=\"2\"><a>y</a></r>");
+    }
+
+    #[test]
+    fn a_row_at_the_end_of_a_cut_off_file() {
+        let mut s = Setup::new("cut-off");
+        let end = XML.find("\n</t>").unwrap();
+        std::fs::write(&s.path, &XML[..end]).unwrap();
+        let start = XML.find("<r").unwrap();
+        s.rows = parse(Encoding::Utf8, start as u64, &XML.as_bytes()[start..end]);
+        s.add(2, "<r>n</r>");
+        let mut out = Vec::new();
+        s.edits
+            .write(&mut s.file, end as u64, &mut out, &mut |_| true)
+            .unwrap();
+        assert!(out.ends_with(b"<r id=\"3\"/><r>n</r>"));
+    }
+
+    #[test]
+    fn references_of_a_dtd_stay() {
+        let new = |xml: &str, column: &str, text: &str| {
+            let row = &parse(Encoding::Utf8, 0, xml.as_bytes())[0];
+            let new = with_value(Encoding::Utf8, xml.as_bytes(), row, column, text).unwrap();
+            String::from_utf8(new).unwrap()
+        };
+        let xml = "<r b='&x;'><a>Jos&eacute; &amp; A</a></r>";
+        assert_eq!(new(xml, "a", "Jos&eacute; & B"), xml.replace(" A<", " B<"));
+        assert_eq!(new(xml, "@b", "&x;y"), xml.replace("&x;", "&x;y"));
+        // This one is text.
+        let xml = "<r><a>&amp;nbsp;</a></r>";
+        assert_eq!(new(xml, "a", "&nbsp;1"), "<r><a>&amp;nbsp;1</a></r>");
+    }
+
+    #[test]
+    fn line_ends() {
+        assert_eq!(escape("a\r\nb\rc", false), "a\r\nb&#13;c");
+        assert_eq!(escape("a\r\nb", true), "a&#13;&#10;b");
+    }
+
+    #[test]
     fn letters_that_an_encoding_lacks() {
         assert_eq!(encode(Encoding::Windows1252, "ü€Ω"), b"\xFC\x80&#937;");
+        // Its place in ISO-8859-1 has another meaning.
+        assert_eq!(encode(Encoding::Latin1, "ü€"), b"\xFC&#8364;");
+        assert_eq!(encode(Encoding::Ascii, "aü"), b"a&#252;");
     }
 }

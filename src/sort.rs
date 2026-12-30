@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicU64, Ordering as Atomic};
 
 /// How many bytes of rows are sorted at once.
 const RUN: usize = if cfg!(test) { 60 } else { 64 * 1024 * 1024 };
+/// What a row in memory takes up besides its bytes, about.
+const EXTRA: usize = if cfg!(test) { 0 } else { size_of::<(Key, Vec<u8>)>() + 16 };
 /// How many bytes of all runs together are read ahead, and the least of one.
 const AHEAD: u64 = if cfg!(test) { 32 } else { 64 * 1024 * 1024 };
 const LEAST: u64 = if cfg!(test) { 16 } else { 16 * 1024 };
@@ -299,7 +301,7 @@ impl Rows for Sorter<'_, '_> {
         let row = [comment, bytes].concat();
         self.gap.clear();
         self.inside = true;
-        self.size += row.len();
+        self.size += row.len() + EXTRA;
         let key = Key::new(&value_of(self.encoding, bytes, &self.column));
         self.rows.push((key, row));
         if self.size >= RUN {

@@ -34,6 +34,9 @@ pub(crate) trait Visitor {
     fn is_over(&self) -> bool;
 }
 
+/// How much is read for one tag, comment, or text at most.
+const LONGEST: usize = 1024 * 1024 * 1024;
+
 struct Checker {
     encoding: Encoding,
     /// The names of the elements that are open, one after another.
@@ -97,7 +100,7 @@ fn check_from(
             checker.sure = false;
             wrong = checker.end(&buffer, scanner.in_markup());
         } else {
-            if encoding == Encoding::Utf8 {
+            if encoding.is_utf8() {
                 valid = match std::str::from_utf8(&buffer[valid..]) {
                     Ok(_) => buffer.len(),
                     Err(error) => valid + error.valid_up_to(),
@@ -158,6 +161,18 @@ fn check_from(
         buffer.drain(..at);
         base += at as u64;
         valid = valid.saturating_sub(at);
+        if buffer.len() > LONGEST {
+            let offset = if scanner.in_markup() {
+                scanner.pending()
+            } else {
+                base
+            };
+            return Ok(Some(Problem {
+                offset,
+                line: line + lines(&buffer[..(offset - base) as usize]) + 1,
+                text: "What starts here does not end within 1 GB.".into(),
+            }));
+        }
         if !progress(base) {
             return Err(io::Error::other("Stopped."));
         }
@@ -179,7 +194,7 @@ fn reference(text: &[u8]) -> Option<Wrong> {
     })
 }
 
-fn is_name(name: &[u8]) -> bool {
+pub(crate) fn is_name(name: &[u8]) -> bool {
     let inside = |b: &u8| {
         matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b':' | b'-' | b'.' | 0x80..)
     };
@@ -189,7 +204,7 @@ fn is_name(name: &[u8]) -> bool {
 
 impl Checker {
     fn letters(&self, bytes: &[u8]) -> Option<Wrong> {
-        if self.sure || self.encoding != Encoding::Utf8 {
+        if self.sure || !self.encoding.is_utf8() {
             return None;
         }
         let error = std::str::from_utf8(bytes).err()?;

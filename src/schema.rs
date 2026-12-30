@@ -908,9 +908,10 @@ impl Builder {
     fn particle(&mut self, node: &Node, source: usize) -> Content {
         let number = |name: &str| node.get(name).and_then(|n| n.trim().parse::<u32>().ok());
         let min = number("minOccurs").unwrap_or(1);
-        let max = match node.get("maxOccurs").map(str::trim) {
-            Some("unbounded") => None,
-            _ => Some(number("maxOccurs").unwrap_or(1)),
+        // None for "unbounded", or for more than can be counted.
+        let max = match node.get("maxOccurs") {
+            Some(max) => max.trim().parse::<u32>().ok(),
+            None => Some(1),
         };
         let mut parts = Vec::new();
         if matches!(node.name.as_str(), "sequence" | "choice" | "all") {

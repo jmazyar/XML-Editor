@@ -558,7 +558,10 @@ impl Simple {
                     }
                 }
                 Rule::Values(values) => {
-                    if !values.iter().any(|v| v == text || self.equals(v, text)) {
+                    // The first test is cheap, and most often enough.
+                    let same = values.iter().any(|v| v == text)
+                        || values.iter().any(|v| self.equals(v, text));
+                    if !same {
                         let shown: Vec<&str> = values.iter().take(8).map(String::as_str).collect();
                         let more = if values.len() > 8 { ", …" } else { "" };
                         return wrong(format!("is none of: {}{more}", shown.join(", ")));

@@ -80,7 +80,7 @@ impl Saving {
         let from = source.to_owned();
         Self::start_with(source, stamp, target, move |out, progress| {
             let mut file = File::open(from)?;
-            edits.write(&mut file, 0, stamp.len, out, progress)
+            edits.write(&mut file, stamp.len, out, progress)
         })
     }
 

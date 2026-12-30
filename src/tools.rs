@@ -3,10 +3,12 @@
 //! The file streams through a tool, together with the changes that were not
 //! saved yet. So a tool works on files of any size.
 
-use crate::edits::{Edits, escape, with_value};
+use crate::edits::{Edits, escape_like, with_value};
 use crate::export;
 use crate::find::{Matcher, leaves_of};
-use crate::rows::{Encoding, attributes_in, decode, encode, name_in, parse, start_of};
+use crate::rows::{
+    Encoding, attributes_in, decode, encode, has_own_reference, name_in, parse, start_of,
+};
 use crate::save::{Saving, Stamp, Temporary, copy};
 use crate::scan::{Kind, Scanner};
 use crate::sort;
@@ -15,7 +17,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -213,6 +215,8 @@ impl Source {
                 let mut parts = Parts::new(out, target, rows.max(1));
                 self.pass(&mut parts, &|at| progress.at(at))?;
                 count.store(parts.number, Ordering::Relaxed);
+                // The first part is only kept if the file is still the same.
+                self.stamp.check(&self.path)?;
                 parts.keep()
             }
             Tool::Join { files } => self.join(&files, out, progress, count),
@@ -239,7 +243,7 @@ impl Source {
         let mut splitter = Splitter::new(0, table, rows);
         let len = self.stamp.len;
         self.edits
-            .write(&mut file, 0, len, &mut splitter, &mut |at| progress(at))?;
+            .write(&mut file, len, &mut splitter, &mut |at| progress(at))?;
         splitter.finish()
     }
 
@@ -277,6 +281,8 @@ impl Source {
         let mut joiner = Joiner {
             out,
             files,
+            path: Vec::new(),
+            row_name: Vec::new(),
             encoding: self.encoding,
             gap: Vec::new(),
             between: None,
@@ -418,7 +424,10 @@ fn replace(
     let mut count = 0;
     for leaf in leaves_of(encoding, row, column) {
         if let Some((text, matches)) = find.replace(&leaf.text, with) {
-            let text = escape(&text, leaf.is_attribute);
+            let raw = &row[leaf.range.clone()];
+            let own = !raw.starts_with(b"<![CDATA[") && has_own_reference(raw);
+            let old = if own { leaf.text.as_str() } else { "" };
+            let text = escape_like(&text, leaf.is_attribute, old);
             changes.push((leaf.range, encode(encoding, &text)));
             count += matches;
         }
@@ -708,6 +717,10 @@ impl Rows for Parts<'_, '_> {
 struct Joiner<'a, 'b> {
     out: &'a mut Counted<'b>,
     files: &'a [PathBuf],
+    /// The names of the table and the elements around it, itself last.
+    path: Vec<Vec<u8>>,
+    /// The name of its first row.
+    row_name: Vec<u8>,
     encoding: Encoding,
     /// What followed the last row.
     gap: Vec<u8>,
@@ -722,6 +735,11 @@ struct Joiner<'a, 'b> {
 }
 
 impl Rows for Joiner<'_, '_> {
+    fn start(&mut self, path: &[Vec<u8>]) -> io::Result<()> {
+        self.path = path.to_vec();
+        Ok(())
+    }
+
     fn outside(&mut self, bytes: &[u8]) -> io::Result<()> {
         if self.first {
             return self.out.put(bytes);
@@ -734,6 +752,9 @@ impl Rows for Joiner<'_, '_> {
         if !self.first && self.between.is_none() && self.gap.trim_ascii().is_empty() {
             self.between = Some(self.gap.clone());
         }
+        if self.first {
+            self.row_name = name_in(bytes).to_vec();
+        }
         self.first = false;
         self.out.put(&self.gap)?;
         self.gap.clear();
@@ -745,10 +766,13 @@ impl Rows for Joiner<'_, '_> {
         for path in self.files {
             let named = |e: io::Error| io::Error::other(format!("{}: {e}", path.display()));
             let start = start_of(path).map_err(named)?;
-            if start.encoding != self.encoding {
+            if start.encoding != self.encoding && start.encoding != Encoding::Ascii {
                 return Err(named(io::Error::other("The file has another encoding.")));
             }
-            let table = start.path.last().map_or(0, |p| p.offset);
+            let main = start.path.last().map_or(0, |p| p.offset);
+            let table = same_table(path, &self.path, main, &self.row_name)
+                .map_err(named)?
+                .ok_or_else(|| named(io::Error::other("The file does not have such a table.")))?;
             let mut adder = Adder {
                 out: &mut *self.out,
                 between: &between,
@@ -767,6 +791,49 @@ impl Rows for Joiner<'_, '_> {
         self.first = true;
         self.out.put(&self.gap)
     }
+}
+
+/// Where the table is in another file: the first element with the same names
+/// around it. If there is none, its main table counts, at `main`, if the first
+/// row there has the same name.
+fn same_table(
+    path: &Path,
+    names: &[Vec<u8>],
+    main: u64,
+    row_name: &[u8],
+) -> io::Result<Option<u64>> {
+    let mut head = Vec::new();
+    File::open(path)?.take(16 * 1024 * 1024).read_to_end(&mut head)?;
+    // How many elements are open, and how many of them have the right names.
+    let (mut depth, mut right) = (0usize, 0usize);
+    let mut same = None;
+    let mut first_in_main = None;
+    let _ = Scanner::new(0).feed(&head, |token| {
+        match token.kind {
+            Kind::Open | Kind::Empty => {
+                let name = name_in(&head[token.start as usize..token.end as usize]);
+                if token.start > main {
+                    first_in_main.get_or_insert(name);
+                }
+                let opens = usize::from(token.kind == Kind::Open);
+                if right == depth && names.get(depth).is_some_and(|n| n == name) {
+                    if depth + 1 == names.len() {
+                        same = Some(token.start);
+                        return ControlFlow::Break(());
+                    }
+                    right += opens;
+                }
+                depth += opens;
+            }
+            Kind::Close => {
+                depth = depth.saturating_sub(1);
+                right = right.min(depth);
+            }
+            Kind::CData | Kind::Other => {}
+        }
+        ControlFlow::Continue(())
+    });
+    Ok(same.or_else(|| (first_in_main == Some(row_name)).then_some(main)))
 }
 
 /// Adds the rows of another file.
@@ -1000,6 +1067,36 @@ mod tests {
         assert_eq!(ids(&joined), "1231234");
         assert!(joined.contains("<r id=\"3\"/>\n  <r id=\"1\">"));
         assert!(joined.ends_with("</r>\n</t></s>\n"));
+    }
+
+    #[test]
+    fn joins_the_same_table() {
+        let folder = Folder::new("same-table");
+        let join = |xml: &str| {
+            let file = folder.0.join("more.xml");
+            std::fs::write(&file, xml).unwrap();
+            let files = vec![file];
+            folder.run(folder.source(), Tool::Join { files })
+        };
+        // Its only row has more than one element of a name.
+        let (joined, count) = join("<s><t><r id=\"5\"><i/><i/></r></t></s>").unwrap();
+        assert_eq!((ids(&joined).as_str(), count), ("12345", 1));
+        // Another root element, but the same rows.
+        let (joined, count) = join("<x><r id=\"6\"/><r id=\"7\"/></x>").unwrap();
+        assert_eq!((ids(&joined).as_str(), count), ("123467", 2));
+        assert!(join("<x><y/><y/></x>").is_err());
+    }
+
+    #[test]
+    fn replacing_keeps_references_of_a_dtd() {
+        let find = Matcher::new("x", false, false);
+        let row = b"<r a='x &e;'>x &e;\r\n<![CDATA[x &e;]]></r>";
+        let Then::Write(new, 3) = replace(Encoding::Utf8, row, &find, "z", None) else {
+            panic!("nothing was replaced");
+        };
+        let new = String::from_utf8(new).unwrap();
+        assert!(new.starts_with("<r a='z &e;'>z &e;\r\n"), "{new}");
+        assert!(new.ends_with("z &amp;e;</r>"), "{new}");
     }
 
     #[test]

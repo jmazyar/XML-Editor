@@ -8,7 +8,7 @@ use crate::compare::{Difference, Span};
 use crate::save::{Saving, Stamp, copy};
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 /// What a file gets in place of its side of a difference.
@@ -112,10 +112,23 @@ fn write(
     for (difference, new) in changes.values() {
         let old = span(difference, side);
         written += copy(file, at..old.offset, out, progress)?;
+        let theirs = span(difference, 1 - side);
+        let adds = match new {
+            New::Other => theirs.len > 0,
+            New::Text(text) => !text.is_empty(),
+        };
+        // The last line may lack the line break that the other file has there.
+        if adds
+            && old.offset == len
+            && byte_before(file, len)?.is_some_and(|byte| byte != b'\n')
+            && byte_before(other, theirs.offset)? == Some(b'\n')
+        {
+            out.write_all(b"\n")?;
+            written += 1;
+        }
         match new {
             New::Other => {
-                let new = span(difference, 1 - side);
-                let from = new.offset..new.offset + new.len;
+                let from = theirs.offset..theirs.offset + theirs.len;
                 written += copy(other, from, out, &mut |_| progress(old.offset))?;
             }
             New::Text(text) => {
@@ -127,6 +140,16 @@ fn write(
     }
     written += copy(file, at..len, out, progress)?;
     Ok(written)
+}
+
+fn byte_before(file: &mut File, at: u64) -> io::Result<Option<u8>> {
+    if at == 0 {
+        return Ok(None);
+    }
+    let mut byte = [0];
+    file.seek(SeekFrom::Start(at - 1))?;
+    file.read_exact(&mut byte)?;
+    Ok(Some(byte[0]))
 }
 
 #[cfg(test)]
@@ -199,6 +222,18 @@ mod tests {
             let other = [RIGHT, LEFT][side];
             assert_eq!(pair.save(&merge), [other, other]);
         }
+    }
+
+    #[test]
+    fn lines_after_one_without_a_line_break() {
+        let pair = Pair::new("no-break");
+        std::fs::write(&pair.0[0], "a\nb").unwrap();
+        std::fs::write(&pair.0[1], "a\nb\nc\n").unwrap();
+        let at = |offset, len, lines| Span { offset, len, line: 2, lines };
+        let difference = Difference { left: at(3, 0, 0), right: at(4, 2, 1) };
+        let mut merge = Merge::default();
+        merge.set(0, 0, difference, New::Other);
+        assert_eq!(pair.save(&merge)[0], "a\nb\nc\n");
     }
 
     #[test]
