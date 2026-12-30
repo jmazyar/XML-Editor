@@ -1,0 +1,124 @@
+<h1 align="center"><img src="assets/app_icon.png" width="40" align="absmiddle" alt=""> XML Editor</h1>
+
+<p align="center">
+  Opens and edits very large XML files as tables, and compares very large files of any text format.<br>
+  One file, no installer, and nothing left behind on the computer.
+</p>
+
+<p align="center">
+  <a href="https://github.com/jmazyar/XML-Editor/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/jmazyar/XML-Editor?label=release&sort=semver"></a>
+  <a href="https://github.com/jmazyar/XML-Editor/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/jmazyar/XML-Editor/total?label=downloads&color=brightgreen"></a>
+  <a href="https://www.rust-lang.org/"><img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-CE422B?logo=rust&logoColor=white"></a>
+  <a href="https://www.egui.rs/"><img alt="Built with egui" src="https://img.shields.io/badge/built%20with-egui-4B6EAF"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/jmazyar/XML-Editor/releases/latest"><img alt="Download the latest version" height="50" src="https://img.shields.io/badge/%E2%AC%87%20Download%20the%20latest%20version-16A34A?style=for-the-badge&logo=github&logoColor=white"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/sponsors/jmazyar"><img alt="Sponsor" src="https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white"></a>
+  <a href="https://paypal.me/JMazyar"><img alt="Donate with PayPal" src="https://img.shields.io/badge/PayPal-003087?style=for-the-badge&logo=paypal&logoColor=white"></a>
+</p>
+
+> [!NOTE]
+> This is an early version. Keep a copy of important files, or turn on **File → Keep the old file as .bak**.
+
+## Contents
+
+- [Features](#features)
+- [Opening a file](#opening-a-file)
+- [Working with tables](#working-with-tables)
+- [Editing and saving](#editing-and-saving)
+- [Comparing two files](#comparing-two-files)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Good to know](#good-to-know)
+
+## Features
+
+- **Made for huge files.** A file is never loaded whole, so there is no fixed size limit. Files of 20 GB, 100 GB, or more need little memory, and time that depends on the disk. The first rows appear while the rest is still being read.
+- **XML as tables.** Each record is a row. Its attributes and elements are the columns.
+- **Tables inside tables.** Open a nested element as a table of its own, as deep as the file goes.
+- **Editing with undo.** Change values, and add, copy, or delete rows. Changes are marked in color until you save.
+- **Safe saving.** The new file is written completely before it replaces the old one.
+- **Fast comparison** of two files of any size: XML, text, CSV, JSON, logs, and more. Copy differences from one file to the other, or edit them.
+- **Portable.** No installer, no settings folder, and no list of recent files.
+- Light and dark themes that follow your system, or a fixed choice.
+
+## Opening a file
+
+Choose **File → Open**, or drop a file on the window. You can also start the app with the path of a file.
+
+The app looks for the main table of the file and shows it at once. The bar at the bottom counts the rows while it reads the rest. You can scroll and open rows in the meantime.
+
+## Working with tables
+
+- **Columns:** `name` is an element, `@name` an attribute of the row, `name/@attribute` an attribute of an element in the row, and `#text` the row's own text. New columns are added when you reach rows that have them. Drag the edge of a column's name to change its width.
+- **Nested elements** are shown as **▶** with the number of elements inside. Double-click one to open it as a table. **▶ 3 ×** means that the row has three elements of that name.
+- **The path** above the table shows where you are, such as `shop › orders › order`. Click any part of it to go there.
+- **Any row** opens as a table with a double-click on its **Element** column.
+- **Copy** the selected value with **Ctrl+C**, or from the menu of the right mouse button.
+- **Go → Go to row** jumps to a row by its number.
+
+## Editing and saving
+
+- **Change a value:** select it and type, or press **F2** or double-click it to edit what is there. **Enter** takes the value over and goes down, **Tab** goes to the right, and **Esc** cancels. Long text opens in a window of its own.
+- **Fill an empty cell** by typing in it. The app adds the element or attribute to that row. An element of the form `<row/>` can only get attributes or text this way.
+- **Rows:** insert, duplicate, or delete the selected row from the **Edit** menu or the menu of the right mouse button. Deleted rows stay visible, crossed out, until you save, and you can bring them back.
+- **Colors:** orange cells were changed, green rows are new, and red rows will be deleted.
+- Special letters such as `&` and `<` are written correctly for you. Everything you did not change stays exactly as it was in the file.
+- Values that contain other elements or comments are edited by opening them as a table.
+
+**Save** writes a complete new file beside the old one, and only then puts it in its place. If the disk is full or the power fails before that, the old file is still intact. This needs free space of about the size of the file. If another program changed the file in the meantime, the app does not overwrite it.
+
+## Comparing two files
+
+Drop two files on the window together, or choose **Tools → Compare files** and pick them. Then choose **Compare**.
+
+- The list shows every difference with its line numbers. You can look at the first ones while the comparison is still running.
+- Below it, both files are shown side by side. Green lines were added, red lines were removed, and in changed lines the part that differs is marked.
+- **Ignore spaces at line ends and starts, and line break types** treats lines as equal when only their indentation or line breaks differ.
+- XML without line breaks is compared tag by tag.
+
+Select a difference to change one of the files there:
+
+- **Copy left to right** or **Copy right to left** takes over what the other file has. Differences of any size can be copied, and the buttons for all of them work once the comparison is complete.
+- **Edit left** or **Edit right** opens the text of the difference, up to 1 MB.
+- **Left in table** or **Right in table** opens the file as a table at that place.
+
+Nothing is written until you choose **Save**. Both files are saved in the same safe way, and then compared again.
+
+Files are compared line by line, in order. If the same records are in a different order in the two files, they are shown as differences.
+
+To start a comparison from a script or a shortcut, use `xml-editor --compare left.xml right.xml`.
+
+## Keyboard shortcuts
+
+On macOS, use **Cmd** instead of **Ctrl**, and **Option** instead of **Alt**.
+
+| Keys | Action |
+| --- | --- |
+| **Ctrl+O** | Open a file |
+| **Ctrl+D** | Compare files |
+| **Ctrl+G** | Go to a row |
+| **Ctrl+S**, **Ctrl+Shift+S** | Save, save under another name |
+| **Ctrl+Z**, **Ctrl+Y** | Undo, redo |
+| **Ctrl+C**, **Ctrl+X**, **Ctrl+V** | Copy, cut, or paste a value |
+| **F2** | Edit the selected value |
+| **Delete** | Empty the selected value |
+| **Ctrl+I** | Insert a row below |
+| **Ctrl+Shift+D** | Duplicate the row |
+| **Ctrl+Delete** | Delete the row, or bring it back |
+| **F5** | Read the file again |
+| **Enter** | Open the selected element as a table |
+| **Alt+Up** | Go to the outer table |
+| Arrows, **Page Up**, **Page Down**, **Home**, **End** | Move through the rows |
+| **F8**, **Shift+F8** | Next and previous difference |
+
+## Good to know
+
+- Reading a whole file takes as long as the disk needs for it. An SSD makes a big difference.
+- UTF-8, ASCII, ISO-8859-1, and Windows-1252 files can be opened as tables. UTF-16 is not supported yet.
+- Of a single row or difference that is very large, only the first part is shown. Such a row can't be deleted or copied.
+- If another program changes the open file, press **F5** to read it again.
+- The app itself keeps no settings or history. The system may still keep its own records of the programs you run, and graphics drivers may keep a cache.

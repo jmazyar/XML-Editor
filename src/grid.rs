@@ -1,0 +1,865 @@
+//! Shows the rows of a table, and lets the user change them. Only the rows in
+//! sight are read and drawn.
+
+use crate::compare_view::{ADDED, CHANGED, REMOVED};
+use crate::scroll::{self, BAR, Scroll, grouped, row_after_keys};
+use eframe::egui;
+use egui::text::{LayoutJob, TextWrapping};
+use egui::{
+    Align2, Color32, CursorIcon, Event, FontId, Key, Painter, Rect, Sense, Stroke, StrokeKind, Ui,
+    pos2, vec2,
+};
+use std::collections::HashMap;
+use std::sync::Arc;
+use xml_core::edits::{Edits, Key as EditKey, empty_row};
+use xml_core::rows::{Cell, Encoding, Place, Row, Table, Value, parse};
+
+const ROW: f32 = 22.0;
+const HEADER: f32 = 26.0;
+/// The space beside the text of a cell.
+const PAD: f32 = 6.0;
+/// The longest text that is laid out for a cell.
+const SHOWN: usize = 400;
+/// Files with random names would add columns without end.
+const COLUMNS: usize = 1000;
+
+struct Column {
+    name: String,
+    width: f32,
+}
+
+/// What a row on screen is, apart from its content.
+#[derive(Clone)]
+enum Source {
+    /// A row of the file, by its number there.
+    File(u64),
+    /// A row that was added, by its place among those added together.
+    Added(EditKey, usize),
+}
+
+/// A row that is on screen.
+#[derive(Clone)]
+struct Seen {
+    /// Its number on screen, which counts added rows as well.
+    number: u64,
+    source: Source,
+    rows: Arc<Vec<Row>>,
+    at: usize,
+}
+
+impl Seen {
+    fn row(&self) -> &Row {
+        &self.rows[self.at]
+    }
+
+    fn cell(&self, column: &str) -> Option<&Cell> {
+        self.row().cells.iter().find(|c| c.column == column)
+    }
+
+    /// A changed value, or None if it is as in the file.
+    fn changed<'a>(&self, edits: &'a Edits, column: &str) -> Option<&'a str> {
+        match self.source {
+            Source::File(_) => edits.value(self.row(), self.cell(column), column),
+            // Added rows are read with their changes.
+            Source::Added(..) => None,
+        }
+    }
+
+    fn deleted(&self, edits: &Edits) -> bool {
+        matches!(self.source, Source::File(_)) && edits.is_deleted(self.row())
+    }
+
+    /// The text of a cell, unless it has elements.
+    fn text(&self, edits: &Edits, column: &str) -> Option<String> {
+        if let Some(text) = self.changed(edits, column) {
+            return Some(text.to_owned());
+        }
+        match self.cell(column).map(|c| &c.value) {
+            None => Some(String::new()),
+            Some(Value::Text(text)) => Some(text.clone()),
+            Some(_) => None,
+        }
+    }
+}
+
+/// Rows added after row `after` of the file.
+struct Added {
+    after: u64,
+    key: EditKey,
+    rows: Vec<Arc<Vec<Row>>>,
+}
+
+/// A value that is being typed.
+struct Editing {
+    seen: Seen,
+    column: usize,
+    text: String,
+    /// In a window of its own, for long text.
+    large: bool,
+    /// It has the keyboard already.
+    focused: bool,
+}
+
+/// What the menus ask for. Applies to the selected row.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Command {
+    Edit,
+    EditLarge,
+    InsertRow,
+    DuplicateRow,
+    /// Or brings a deleted one back.
+    DeleteRow,
+}
+
+/// What a table is shown with.
+pub struct Setting<'a> {
+    pub table: &'a mut Table,
+    pub edits: &'a mut Edits,
+    /// The position of the table in the file.
+    pub offset: u64,
+    /// Whether the keys are meant for the table.
+    pub keys: bool,
+}
+
+pub struct Grid {
+    columns: Vec<Column>,
+    by_name: HashMap<String, usize>,
+    pub scroll: Scroll,
+    left: f32,
+    /// The selected row and column.
+    pub selected: (u64, usize),
+    added: Vec<Added>,
+    /// The revision of the changes that `added` is from.
+    revision: Option<u64>,
+    editing: Option<Editing>,
+    pub command: Option<Command>,
+    /// Why something could not be done.
+    pub notice: Option<String>,
+    /// Where to go back to, once the table is read that far again.
+    kept: Option<(f64, u64)>,
+    /// A position of the file to go to, once the table is read that far.
+    pub find: Option<u64>,
+}
+
+impl Default for Grid {
+    fn default() -> Self {
+        Self {
+            columns: vec![Column {
+                name: "Element".into(),
+                width: 110.0,
+            }],
+            by_name: HashMap::new(),
+            scroll: Scroll::default(),
+            left: 0.0,
+            selected: (0, 0),
+            added: Vec::new(),
+            revision: None,
+            editing: None,
+            command: None,
+            notice: None,
+            kept: None,
+            find: None,
+        }
+    }
+}
+
+fn shorten(text: &str) -> String {
+    let mut short: String = text.chars().take(SHOWN).collect();
+    if short.len() < text.len() {
+        short.push('…');
+    }
+    // Line breaks and tabs would leave the row.
+    short.replace(['\n', '\r', '\t'], " ")
+}
+
+/// Text in one line, cut off at `width`.
+fn text(painter: &Painter, rect: Rect, text: String, color: Color32) {
+    let mut job = LayoutJob::simple_singleline(text, FontId::proportional(13.0), color);
+    job.wrap = TextWrapping::truncate_at_width((rect.width() - 2.0 * PAD).max(0.0));
+    let galley = painter.layout_job(job);
+    let y = rect.center().y - galley.size().y / 2.0;
+    painter.galley(pos2(rect.left() + PAD, y), galley, color);
+}
+
+impl Grid {
+    pub fn is_editing(&self) -> bool {
+        self.editing.is_some()
+    }
+
+    /// Keeps the place in the table while it is read again.
+    pub fn keep_place(&mut self) {
+        self.kept = Some((self.scroll.top, self.selected.0));
+        self.revision = None;
+    }
+
+    /// Takes over the value that is being typed, if any.
+    pub fn commit(&mut self, edits: &mut Edits, encoding: Encoding) {
+        if let Some(editing) = self.editing.take() {
+            self.set(edits, encoding, &editing.seen, editing.column, &editing.text);
+        }
+    }
+
+    fn set(
+        &mut self,
+        edits: &mut Edits,
+        encoding: Encoding,
+        seen: &Seen,
+        column: usize,
+        text: &str,
+    ) {
+        let name = &self.columns[column].name;
+        let result = if column == 0 {
+            Err("The name of an element can't be edited yet.")
+        } else if seen.deleted(edits) {
+            Err("This row is deleted. Bring it back to edit it.")
+        } else {
+            match &seen.source {
+                Source::File(_) => {
+                    edits.set_value(encoding, seen.row(), seen.cell(name), name, text)
+                }
+                Source::Added(key, place) => {
+                    edits.set_added_value(encoding, (key, *place), name, text)
+                }
+            }
+        };
+        self.notice = result.err().map(str::to_owned);
+    }
+
+    /// Lets the user type in a cell, in place of its value or after it.
+    fn edit(&mut self, edits: &Edits, seen: &Seen, column: usize, typed: Option<String>, large: bool) {
+        let name = &self.columns[column].name;
+        let refused = if column == 0 {
+            Some("The name of an element can't be edited yet.")
+        } else if seen.deleted(edits) {
+            Some("This row is deleted. Bring it back to edit it.")
+        } else {
+            Edits::check(seen.row(), seen.cell(name), name).err()
+        };
+        self.notice = refused.map(str::to_owned);
+        if refused.is_some() {
+            return;
+        }
+        let text = typed.or_else(|| seen.text(edits, name)).unwrap_or_default();
+        self.editing = Some(Editing {
+            seen: seen.clone(),
+            column,
+            large: large || text.contains('\n') || text.chars().count() > SHOWN,
+            text,
+            focused: false,
+        });
+    }
+
+    fn run(&mut self, command: Command, setting: &mut Setting, seen: &Seen) {
+        let encoding = setting.table.encoding();
+        let edits = &mut *setting.edits;
+        let row = seen.row();
+        let result: std::io::Result<bool> = match (command, &seen.source) {
+            (Command::Edit | Command::EditLarge, _) => {
+                let large = command == Command::EditLarge;
+                self.edit(edits, seen, self.selected.1, None, large);
+                return;
+            }
+            (Command::DeleteRow, Source::File(_)) => edits
+                .toggle_deleted(row)
+                .map(|()| false)
+                .map_err(std::io::Error::other),
+            (Command::DeleteRow, Source::Added(key, place)) => {
+                edits.remove_added(key, *place);
+                Ok(false)
+            }
+            (Command::DuplicateRow, _) if seen.deleted(edits) => Err(std::io::Error::other(
+                "This row is deleted. Bring it back to copy it.",
+            )),
+            (_, Source::File(number)) => {
+                let file = setting.table.file();
+                let xml = match (command, row.close) {
+                    (Command::DuplicateRow, Some(close)) => edits.read(file, row.offset, close),
+                    _ => Ok(empty_row(encoding, row)),
+                };
+                xml.and_then(|xml| edits.add_row(file, setting.offset, *number, row, xml))
+                    .map(|()| true)
+            }
+            (_, Source::Added(key, place)) => {
+                let xml = match command {
+                    Command::DuplicateRow => edits.added_row(key, *place),
+                    _ => None,
+                };
+                let xml = xml.unwrap_or_else(|| empty_row(encoding, row));
+                edits.copy_added(key, *place, xml);
+                Ok(true)
+            }
+        };
+        match result {
+            Ok(added) => {
+                self.notice = None;
+                // On to the new row.
+                self.selected.0 += u64::from(added);
+            }
+            Err(error) => self.notice = Some(error.to_string()),
+        }
+    }
+
+    /// Reads the added rows, if they changed.
+    fn read_added(&mut self, setting: &Setting) {
+        if self.revision == Some(setting.edits.revision) {
+            return;
+        }
+        self.revision = Some(setting.edits.revision);
+        let encoding = setting.table.encoding();
+        let added = setting.edits.added(setting.offset).into_iter();
+        self.added = added
+            .map(|(key, added)| Added {
+                after: added.after,
+                key,
+                rows: added
+                    .rows
+                    .iter()
+                    .map(|xml| Arc::new(parse(encoding, 0, xml)))
+                    .collect(),
+            })
+            .collect();
+    }
+
+    /// The row with a number on screen.
+    fn seen(&self, table: &mut Table, number: u64) -> Option<Seen> {
+        let mut before = 0;
+        for added in &self.added {
+            let first = added.after + 1 + before;
+            if number < first {
+                break;
+            }
+            let place = (number - first) as usize;
+            if let Some(rows) = added.rows.get(place) {
+                return (!rows.is_empty()).then(|| Seen {
+                    number,
+                    source: Source::Added(added.key.clone(), place),
+                    rows: Arc::clone(rows),
+                    at: 0,
+                });
+            }
+            before += added.rows.len() as u64;
+        }
+        let in_file = number - before;
+        table.row(in_file).map(|(rows, at)| Seen {
+            number,
+            source: Source::File(in_file),
+            rows,
+            at,
+        })
+    }
+
+    /// Adds the columns that `rows` have and no row before them had.
+    fn learn(&mut self, rows: &[Seen]) {
+        for cell in rows.iter().flat_map(|seen| &seen.row().cells) {
+            if self.by_name.contains_key(&cell.column) || self.columns.len() >= COLUMNS {
+                continue;
+            }
+            self.by_name.insert(cell.column.clone(), self.columns.len());
+            let longest = match &cell.value {
+                Value::Text(text) => text.chars().take(40).count(),
+                _ => 12,
+            };
+            let letters = longest.max(cell.column.chars().count() + 1);
+            self.columns.push(Column {
+                name: cell.column.clone(),
+                width: (letters as f32 * 7.5 + 2.0 * PAD).clamp(60.0, 320.0),
+            });
+        }
+    }
+
+    /// The element in a cell that can be opened as a table.
+    fn place(&self, row: &Row, column: usize) -> Option<Place> {
+        let of_row = Place {
+            offset: row.offset,
+            name: row.name.clone(),
+        };
+        if column == 0 {
+            return Some(of_row);
+        }
+        let name = &self.columns[column].name;
+        let cell = row.cells.iter().find(|c| c.column == *name)?;
+        match cell.value {
+            Value::Nested { offset, .. } => Some(Place {
+                offset,
+                name: name.clone(),
+            }),
+            Value::List(_) => Some(of_row),
+            Value::Text(_) => None,
+        }
+    }
+
+    /// Returns the element that was opened, if any.
+    pub fn show(&mut self, ui: &mut Ui, mut setting: Setting) -> Option<Place> {
+        self.read_added(&setting);
+        let all = ui.available_rect_before_wrap();
+        let id = ui.scope_id().with("table");
+        let added: usize = self.added.iter().map(|a| a.rows.len()).sum();
+        let in_file = setting.table.index.rows();
+        let rows = if in_file == 0 { 0 } else { in_file + added as u64 };
+        let digits = grouped(rows.max(1)).len().max(4);
+        let gutter = digits as f32 * 7.5 + 2.0 * PAD;
+        let body = Rect::from_min_max(
+            pos2(all.left() + gutter, all.top() + HEADER),
+            pos2(all.right() - BAR, all.bottom() - BAR),
+        );
+        if body.width() < 20.0 || body.height() < ROW {
+            return None;
+        }
+        let in_view = f64::from(body.height() / ROW);
+        let keys = setting.keys && self.editing.is_none();
+
+        if let Some((top, selected)) = self.kept
+            && (setting.table.index.done() || rows as f64 > top.max(selected as f64) + in_view)
+        {
+            self.kept = None;
+            self.scroll.top = top;
+            self.selected.0 = selected;
+        }
+
+        if let Some(offset) = self.find {
+            if let Some(row) = setting.table.row_at(offset) {
+                self.find = None;
+                self.selected.0 = row;
+                self.scroll.top = row as f64 - 5.0;
+            } else if setting.table.index.done() {
+                self.find = None;
+            }
+        }
+
+        let response = ui.interact(body, id, Sense::click());
+        self.scroll.wheel(ui, &response, ROW);
+        if response.contains_pointer() {
+            self.left -= ui.input(|i| i.smooth_scroll_delta().x);
+        }
+        if keys && rows > 0 {
+            let row = row_after_keys(ui, self.selected.0, rows, in_view);
+            let (right, left) =
+                ui.input(|i| (i.num_presses(Key::ArrowRight), i.num_presses(Key::ArrowLeft)));
+            self.select(row, right, left, in_view, body.width());
+        }
+        self.scroll.limit(rows, in_view);
+
+        let first = self.scroll.top as u64;
+        let last = (first + in_view.ceil() as u64 + 1).min(rows);
+        let seen: Vec<Seen> = (first..last)
+            .filter_map(|n| self.seen(setting.table, n))
+            .collect();
+        self.learn(&seen);
+
+        let width: f32 = self.columns.iter().map(|c| c.width).sum();
+        self.left = self.left.min(width - body.width()).max(0.0);
+        // The left edge of every column.
+        let mut edge = body.left() - self.left;
+        let mut edges = Vec::with_capacity(self.columns.len());
+        for column in &self.columns {
+            edges.push(edge);
+            edge += column.width;
+        }
+        let top = self.scroll.top;
+        let top_of = |row: u64| body.top() + ((row as f64 - top) * f64::from(ROW)) as f32;
+
+        // Clicks.
+        let under = response
+            .interact_pointer_pos()
+            .or_else(|| response.hover_pos())
+            .and_then(|at| {
+                let row = (top + f64::from((at.y - body.top()) / ROW)) as u64;
+                let column = edges.iter().rposition(|&x| x <= at.x)?;
+                (row < rows && at.x < edge).then_some((row, column))
+            });
+        if let Some(under) = under
+            && (response.clicked() || response.secondary_clicked())
+        {
+            self.commit(setting.edits, setting.table.encoding());
+            self.selected = under;
+        }
+
+        // The selected cell.
+        let mut open = None;
+        let mut command = self.command.take();
+        let selected = seen.iter().find(|s| s.number == self.selected.0).cloned();
+        // A menu may ask for a row that was scrolled out of sight.
+        let selected = match selected {
+            None if command.is_some() && self.selected.0 < rows => {
+                self.scroll.show_row(self.selected.0, in_view);
+                self.seen(setting.table, self.selected.0)
+            }
+            selected => selected,
+        };
+        if let Some(seen) = &selected {
+            let column = self.selected.1;
+            let name = self.columns[column].name.clone();
+            let place = self.place(seen.row(), column);
+            let shown = if column == 0 {
+                seen.row().name.clone()
+            } else {
+                seen.text(setting.edits, &name).unwrap_or_default()
+            };
+            let enter = keys && ui.input(|i| i.key_pressed(Key::Enter));
+            if (response.double_clicked() && under == Some(self.selected)) || enter {
+                match &place {
+                    Some(place) => open = Some(place.clone()),
+                    None => command = Some(Command::Edit),
+                }
+            }
+            if keys {
+                self.keys(ui, &mut setting, seen, &shown, &mut command);
+            }
+            let deleted = seen.deleted(setting.edits);
+            response.context_menu(|ui| {
+                let item = |ui: &mut Ui, enabled: bool, text: &str| {
+                    let clicked = ui.add_enabled(enabled, egui::Button::new(text)).clicked();
+                    if clicked {
+                        ui.close();
+                    }
+                    clicked
+                };
+                if item(ui, true, "Copy value") {
+                    ui.ctx().copy_text(shown.clone());
+                }
+                if item(ui, place.is_some(), "Open as table") {
+                    open = place.clone();
+                }
+                ui.separator();
+                if item(ui, place.is_none() && !deleted, "Edit value") {
+                    command = Some(Command::Edit);
+                }
+                if item(ui, place.is_none() && !deleted, "Edit value in a window…") {
+                    command = Some(Command::EditLarge);
+                }
+                ui.separator();
+                if item(ui, true, "Insert row below") {
+                    command = Some(Command::InsertRow);
+                }
+                if item(ui, !deleted, "Duplicate row") {
+                    command = Some(Command::DuplicateRow);
+                }
+                let word = if deleted { "Bring row back" } else { "Delete row" };
+                if item(ui, true, word) {
+                    command = Some(Command::DeleteRow);
+                }
+            });
+            if let Some(command) = command {
+                self.run(command, &mut setting, seen);
+                ui.ctx().request_repaint();
+            }
+            if open.is_some() && matches!(seen.source, Source::Added(..)) {
+                open = None;
+                self.notice = Some("Save the file first to open an element of a new row.".into());
+            }
+        }
+
+        self.paint_rows(ui, &setting, &seen, (all, body), &edges);
+        if let Some(&x) = edges.get(self.selected.1)
+            && rows > 0
+        {
+            let size = vec2(self.columns[self.selected.1].width, ROW);
+            let cell = Rect::from_min_size(pos2(x, top_of(self.selected.0)), size);
+            let stroke = ui.visuals().selection.stroke;
+            ui.painter_at(body)
+                .rect_stroke(cell, 0.0, stroke, StrokeKind::Inside);
+        }
+        self.show_editor(ui, &mut setting, body, (rows, in_view), &edges);
+
+        // Column names, with an edge to drag.
+        let visuals = ui.visuals().clone();
+        let line = line_of(ui);
+        let header = Rect::from_min_max(all.min, pos2(all.right(), body.top()));
+        ui.painter()
+            .rect_filled(header, 0.0, visuals.widgets.noninteractive.bg_fill);
+        ui.painter().hline(header.x_range(), header.bottom(), line);
+        let head = Rect::from_min_max(pos2(body.left(), all.top()), pos2(body.right(), body.top()));
+        let painter = ui.painter_at(head);
+        for (n, &x) in edges.iter().enumerate() {
+            let column = &mut self.columns[n];
+            let rect = Rect::from_min_size(pos2(x, head.top()), vec2(column.width, HEADER));
+            if rect.right() < head.left() || rect.left() > head.right() {
+                continue;
+            }
+            text(&painter, rect, column.name.clone(), visuals.strong_text_color());
+            painter.vline(rect.right(), head.y_range(), line);
+            let grip = Rect::from_min_max(
+                pos2(rect.right() - 4.0, head.top()),
+                pos2(rect.right() + 4.0, head.bottom()),
+            )
+            .intersect(head);
+            if grip.is_positive() {
+                let drag = ui
+                    .interact(grip, id.with(("column", n)), Sense::drag())
+                    .on_hover_cursor(CursorIcon::ResizeHorizontal);
+                column.width = (column.width + drag.drag_delta().x).clamp(30.0, 2000.0);
+            }
+        }
+
+        // Scroll bars.
+        let track = Rect::from_min_max(
+            pos2(body.right(), body.top()),
+            pos2(all.right(), body.bottom()),
+        );
+        self.scroll.bar(ui, track, rows, in_view);
+        let track = Rect::from_min_max(
+            pos2(body.left(), body.bottom()),
+            pos2(body.right(), all.bottom()),
+        );
+        if width > body.width() {
+            let part = track.width() / width;
+            let drag = ui.interact(track, id.with("columns scroll bar"), Sense::drag());
+            self.left += drag.drag_delta().x / part;
+            self.left = self.left.clamp(0.0, width - body.width());
+            let handle = Rect::from_min_max(
+                pos2(track.left() + self.left * part, track.top() + 2.0),
+                pos2(
+                    track.left() + (self.left + body.width()) * part,
+                    track.bottom() - 2.0,
+                ),
+            );
+            scroll::paint(ui, track, handle, &drag);
+        }
+        open
+    }
+
+    /// Moves the selection to `row`, and by some columns.
+    fn select(&mut self, row: u64, right: usize, left: usize, in_view: f64, width: f32) {
+        let column = (self.selected.1 + right).min(self.columns.len() - 1);
+        let column = column.saturating_sub(left);
+        if (row, column) != self.selected {
+            self.selected = (row, column);
+            self.notice = None;
+            self.scroll.show_row(row, in_view);
+            self.show_column(column, width);
+        }
+    }
+
+    /// Keys that act on the selected cell.
+    fn keys(
+        &mut self,
+        ui: &Ui,
+        setting: &mut Setting,
+        seen: &Seen,
+        shown: &str,
+        command: &mut Option<Command>,
+    ) {
+        let column = self.selected.1;
+        let encoding = setting.table.encoding();
+        for event in ui.input(|i| i.events.clone()) {
+            match event {
+                Event::Copy => ui.ctx().copy_text(shown.to_owned()),
+                Event::Cut => {
+                    ui.ctx().copy_text(shown.to_owned());
+                    self.set(setting.edits, encoding, seen, column, "");
+                }
+                Event::Paste(text) => {
+                    // Copied cells and lines often end with a line break.
+                    let text = text.trim_end_matches(['\r', '\n']).replace("\r\n", "\n");
+                    self.set(setting.edits, encoding, seen, column, &text);
+                }
+                // Typing starts a new value.
+                Event::Text(typed) => match &mut self.editing {
+                    Some(editing) => editing.text.push_str(&typed),
+                    None => self.edit(setting.edits, seen, column, Some(typed), false),
+                },
+                Event::Key {
+                    key: Key::Delete,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
+                    if modifiers.command {
+                        *command = Some(Command::DeleteRow);
+                    } else {
+                        self.set(setting.edits, encoding, seen, column, "");
+                    }
+                }
+                Event::Key {
+                    key: Key::F2,
+                    pressed: true,
+                    ..
+                } => *command = Some(Command::Edit),
+                _ => {}
+            }
+        }
+    }
+
+    fn paint_rows(
+        &self,
+        ui: &Ui,
+        setting: &Setting,
+        seen: &[Seen],
+        (all, body): (Rect, Rect),
+        edges: &[f32],
+    ) {
+        let edits = &*setting.edits;
+        let visuals = ui.visuals();
+        let painter = ui.painter_at(body);
+        let margin = ui.painter_at(Rect::from_min_max(
+            pos2(all.left(), body.top()),
+            pos2(body.left(), body.bottom()),
+        ));
+        for seen in seen {
+            let row = seen.row();
+            let from_top = (seen.number as f64 - self.scroll.top) * f64::from(ROW);
+            let y = body.top() + from_top as f32;
+            let across = Rect::from_min_max(pos2(body.left(), y), pos2(body.right(), y + ROW));
+            let added = matches!(seen.source, Source::Added(..));
+            let deleted = seen.deleted(edits);
+            if deleted {
+                painter.rect_filled(across, 0.0, REMOVED.gamma_multiply(0.18));
+            } else if added {
+                painter.rect_filled(across, 0.0, ADDED.gamma_multiply(0.18));
+            } else if seen.number % 2 == 1 {
+                painter.rect_filled(across, 0.0, visuals.faint_bg_color);
+            }
+            if seen.number == self.selected.0 {
+                painter.rect_filled(across, 0.0, visuals.selection.bg_fill.gamma_multiply(0.35));
+            }
+            margin.text(
+                pos2(body.left() - PAD, y + ROW / 2.0),
+                Align2::RIGHT_CENTER,
+                grouped(seen.number + 1),
+                FontId::proportional(12.0),
+                visuals.weak_text_color(),
+            );
+            let rect_of = |column: usize| {
+                Rect::from_min_size(pos2(edges[column], y), vec2(self.columns[column].width, ROW))
+            };
+            let in_sight =
+                |rect: &Rect| rect.right() > body.left() && rect.left() < body.right();
+            let mark = if row.partial { " (in part)" } else { "" };
+            let name = format!("{}{mark}", row.name);
+            text(&painter, rect_of(0), name, visuals.weak_text_color());
+            for (n, column) in self.columns.iter().enumerate().skip(1) {
+                let rect = rect_of(n);
+                if !in_sight(&rect) {
+                    continue;
+                }
+                if let Some(value) = seen.changed(edits, &column.name) {
+                    painter.rect_filled(rect, 0.0, CHANGED.gamma_multiply(0.25));
+                    text(&painter, rect, shorten(value), visuals.text_color());
+                    continue;
+                }
+                let link = visuals.hyperlink_color;
+                let (shown, color) = match seen.cell(&column.name).map(|c| &c.value) {
+                    None => continue,
+                    Some(Value::Text(text)) => (shorten(text), visuals.text_color()),
+                    Some(Value::Nested { children, .. }) => {
+                        (format!("▶ {}", grouped(*children)), link)
+                    }
+                    Some(Value::List(count)) => (format!("▶ {} ×", grouped(*count)), link),
+                };
+                text(&painter, rect, shown, color);
+            }
+            if deleted {
+                painter.hline(body.x_range(), y + ROW / 2.0, Stroke::new(1.0, REMOVED));
+            }
+        }
+        for (x, column) in edges.iter().zip(&self.columns) {
+            painter.vline(x + column.width, body.y_range(), line_of(ui));
+        }
+    }
+
+    /// The text field over a cell, or the window for long text.
+    fn show_editor(
+        &mut self,
+        ui: &mut Ui,
+        setting: &mut Setting,
+        body: Rect,
+        (rows, in_view): (u64, f64),
+        edges: &[f32],
+    ) {
+        let encoding = setting.table.encoding();
+        let Some(editing) = &mut self.editing else {
+            return;
+        };
+        if editing.large {
+            let title = self.columns[editing.column].name.clone();
+            let shown = egui::Modal::new(egui::Id::unique("edit value")).show(ui.ctx(), |ui| {
+                ui.set_width(560.0);
+                ui.heading(title);
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .max_height(360.0)
+                    .show(ui, |ui| {
+                        let edit = egui::TextEdit::multiline(&mut editing.text)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(12);
+                        let edit = ui.add(edit);
+                        if !editing.focused {
+                            edit.request_focus();
+                            editing.focused = true;
+                        }
+                    });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| (ui.button("OK").clicked(), ui.button("Cancel").clicked()))
+                    .inner
+            });
+            let (ok, cancel) = shown.inner;
+            if ok {
+                self.commit(setting.edits, encoding);
+            } else if cancel || shown.should_close() {
+                self.editing = None;
+            }
+            return;
+        }
+        let y = body.top() + ((editing.seen.number as f64 - self.scroll.top) * f64::from(ROW)) as f32;
+        let size = vec2(self.columns[editing.column].width.max(120.0), ROW);
+        let rect = Rect::from_min_size(pos2(edges[editing.column], y), size);
+        if !body.intersects(rect) {
+            // It was scrolled away.
+            self.commit(setting.edits, encoding);
+            return;
+        }
+        let field = egui::TextEdit::singleline(&mut editing.text)
+            .id(egui::Id::unique("edit cell"))
+            .font(FontId::proportional(13.0))
+            .margin(egui::Margin::symmetric(PAD as i8, 2));
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        inner.set_clip_rect(body.intersect(ui.clip_rect()));
+        let field = inner.add_sized(rect.size(), field);
+        if !editing.focused {
+            field.request_focus();
+            editing.focused = true;
+            return;
+        }
+        if field.lost_focus() {
+            let (escape, enter, tab, shift) = ui.input(|i| {
+                (
+                    i.key_pressed(Key::Escape),
+                    i.key_pressed(Key::Enter),
+                    i.key_pressed(Key::Tab),
+                    i.modifiers.shift,
+                )
+            });
+            if escape {
+                self.editing = None;
+                return;
+            }
+            self.commit(setting.edits, encoding);
+            // Enter goes on to the next row, and Tab to the next column.
+            let row = (self.selected.0 + u64::from(enter)).min(rows.saturating_sub(1));
+            let (right, left) = (usize::from(tab && !shift), usize::from(tab && shift));
+            let notice = self.notice.take();
+            self.select(row, right, left, in_view, body.width());
+            self.notice = notice;
+            if tab {
+                // egui moved on to another widget, which must not keep the keys.
+                ui.memory_mut(|m| m.stop_text_input());
+            }
+        }
+    }
+
+    fn show_column(&mut self, column: usize, in_view: f32) {
+        let start: f32 = self.columns[..column].iter().map(|c| c.width).sum();
+        let end = start + self.columns[column].width;
+        if start < self.left {
+            self.left = start;
+        } else if end > self.left + in_view {
+            self.left = (end - in_view).min(start);
+        }
+    }
+}
+
+fn line_of(ui: &Ui) -> Stroke {
+    let visuals = ui.visuals();
+    let color = visuals.faint_bg_color;
+    Stroke::new(1.0, color.lerp_to_gamma(visuals.text_color(), 0.12))
+}

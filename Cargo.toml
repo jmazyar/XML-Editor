@@ -1,0 +1,40 @@
+[package]
+name = "xml-editor"
+# No version here: a release takes it from its tag, and other builds report 0.0.0,
+# which the app shows as a development build.
+edition = "2024"
+rust-version = "1.95"
+description = "A portable viewer and editor for very large XML files."
+repository = "https://github.com/jmazyar/XML-Editor"
+publish = false
+
+# The engine: reads huge files without loading them. No interface code.
+[lib]
+name = "xml_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "xml-editor"
+path = "src/main.rs"
+
+[dependencies]
+memchr = "2.8"
+# Pinned: new egui versions often change the API.
+eframe = "=0.38.1"
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
+
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
+[profile.release]
+opt-level = 3 # scanning speed matters more than size here
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Tests work through tens of megabytes.
+[profile.dev]
+opt-level = 2
+[profile.dev.package."*"]
+opt-level = 3
