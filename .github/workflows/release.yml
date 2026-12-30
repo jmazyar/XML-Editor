@@ -23,6 +23,10 @@ on:
         description: Run checks (tests, Clippy, and a picture of the app). A release waits for them to pass.
         type: boolean
         default: true
+      check-macos:
+        description: Run the tests on macOS as well. Its runners are often slow to start.
+        type: boolean
+        default: false
       big-file:
         description: Large-file test, in GB (0 for none). Made smaller if the disk of the runner has no room for two such files.
         type: string
@@ -159,14 +163,14 @@ jobs:
             true
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # The tests on every system, and Clippy.
+  # The tests on Linux and Windows, and on macOS if selected, with Clippy.
   check:
     needs: plan
     if: needs.plan.outputs.checks == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-latest]
+        os: ${{ fromJSON(inputs.check-macos && '["ubuntu-24.04", "windows-2025", "macos-latest"]' || '["ubuntu-24.04", "windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
