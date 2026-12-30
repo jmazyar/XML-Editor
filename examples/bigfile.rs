@@ -16,9 +16,11 @@ use xml_core::check::check;
 use xml_core::compare::{Comparison, Options};
 use xml_core::edits::Edits;
 use xml_core::find::{Matcher, find};
+use xml_core::path::{Path as Wish, Search};
 use xml_core::rows::{Table, Value, start_of};
 use xml_core::save::{Saving, Stamp};
 use xml_core::tools::{Source, Tool};
+use xml_core::validate::validate;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -250,6 +252,27 @@ fn save(from: &Path, to: &Path) -> Result {
 
 /// Checks the file, looks for a text that it lacks, and writes it with a text
 /// replaced and in the opposite order. Needs room for two more such files.
+/// What `make` writes.
+const SCHEMA: &str = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+<xs:element name="export"><xs:complexType><xs:sequence>
+<xs:element name="records"><xs:complexType><xs:sequence>
+<xs:element name="record" minOccurs="0" maxOccurs="unbounded"><xs:complexType><xs:sequence>
+<xs:element name="name" type="xs:string"/><xs:element name="email" type="xs:string"/>
+<xs:element name="city" type="xs:string"/>
+<xs:element name="amount"><xs:complexType><xs:simpleContent><xs:extension base="xs:decimal">
+<xs:attribute name="currency" type="xs:string"/>
+</xs:extension></xs:simpleContent></xs:complexType></xs:element>
+<xs:element name="note" type="xs:string"/>
+<xs:element name="items"><xs:complexType><xs:sequence>
+<xs:element name="item" maxOccurs="unbounded"><xs:complexType>
+<xs:attribute name="sku" type="xs:string"/><xs:attribute name="count" type="xs:int"/>
+</xs:complexType></xs:element>
+</xs:sequence></xs:complexType></xs:element>
+</xs:sequence><xs:attribute name="id" type="xs:unsignedLong" use="required"/></xs:complexType></xs:element>
+</xs:sequence></xs:complexType></xs:element>
+</xs:sequence></xs:complexType></xs:element>
+</xs:schema>"#;
+
 fn tools(from: &Path, to: &Path) -> Result {
     let start = start_of(from)?;
     let place = start.path.last().ok_or("no table")?;
@@ -274,6 +297,28 @@ fn tools(from: &Path, to: &Path) -> Result {
         return Err(format!("found what is not there: {hit:?}").into());
     }
     report("Searched", began);
+
+    for (what, path) in [
+        ("Searched by path and attribute", "//record[@id='none']"),
+        ("Searched by path and value", "//record[city='Nowhere']/amount"),
+    ] {
+        let began = Instant::now();
+        let mut search = Search::new(Wish::parse(path)?, start.encoding);
+        if let Some(found) = search.next(from, &mut |_| true)? {
+            return Err(format!("found what is not there: {found:?}").into());
+        }
+        report(what, began);
+    }
+
+    let schema = from.with_extension("xsd");
+    std::fs::write(&schema, SCHEMA)?;
+    let began = Instant::now();
+    let checked = validate(from, start.encoding, &schema, &mut |_| true)?;
+    if let Some(problem) = checked.problems.first() {
+        return Err(format!("it does not fit the schema: {problem:?}").into());
+    }
+    report("Checked against a schema", began);
+    std::fs::remove_file(schema)?;
 
     let run = |tool: Tool| -> Result<u64> {
         let source = Source {

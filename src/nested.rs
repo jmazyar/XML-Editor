@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Arc;
-use xml_core::edits::Edits;
+use xml_core::edits::{Edits, Key};
 use xml_core::rows::{Cell, Encoding, Row, Value, children, element, parse};
 
 /// The height of a line of an inner table.
@@ -28,6 +28,123 @@ const KEPT: usize = 2000;
 
 /// An element or a list of them: the position of its row, and the column.
 pub type Spot = (u64, String);
+
+/// The place of an added row among the changes.
+type AddedAs = Option<(Key, usize)>;
+
+/// A value in an inner table, which can be changed.
+#[derive(Debug)]
+pub struct Target {
+    row: Arc<Row>,
+    pub column: String,
+    /// None for a row of the file.
+    added: AddedAs,
+}
+
+impl Target {
+    /// Whether it is the same place, maybe read at another time.
+    pub fn is(&self, other: &Self) -> bool {
+        self.row.offset == other.row.offset
+            && self.column == other.column
+            && self.added == other.added
+    }
+
+    fn cell(&self) -> Option<&Cell> {
+        self.row.cells.iter().find(|c| c.column == self.column)
+    }
+
+    pub fn text(&self, edits: &Edits) -> String {
+        if self.added.is_none()
+            && let Some(text) = edits.value(&self.row, self.cell(), &self.column)
+        {
+            return text.to_owned();
+        }
+        match self.cell().map(|c| &c.value) {
+            Some(Value::Text(text)) => text.clone(),
+            _ => String::new(),
+        }
+    }
+
+    /// Why it can't be changed, if so.
+    pub fn check(&self, edits: &Edits) -> Result<(), &'static str> {
+        if self.added.is_none() && edits.is_deleted(&self.row) {
+            return Err("This element is deleted. Open its table to bring it back.");
+        }
+        Edits::check(&self.row, self.cell(), &self.column)
+    }
+
+    pub fn set(
+        &self,
+        edits: &mut Edits,
+        encoding: Encoding,
+        text: &str,
+    ) -> Result<(), &'static str> {
+        self.check(edits)?;
+        match &self.added {
+            Some((key, number)) => {
+                edits.set_added_value(encoding, (key, *number), &self.column, text)
+            }
+            None => edits.set_value(encoding, &self.row, self.cell(), &self.column, text),
+        }
+    }
+}
+
+/// What was drawn, for finding it under the pointer.
+#[derive(Default)]
+pub struct Marks {
+    /// The boxes that open and close something.
+    pub boxes: Vec<(Rect, Spot)>,
+    pub cells: Vec<Mark>,
+    /// The row and the column of the grid that are being drawn.
+    pub around: (u64, usize),
+}
+
+/// A value of an inner table on screen.
+pub struct Mark {
+    /// Its whole height, but only the width that is in sight.
+    pub rect: Rect,
+    pub target: Arc<Target>,
+    /// The row and the column of the grid it is in.
+    pub around: (u64, usize),
+}
+
+impl Marks {
+    pub fn find(&self, target: &Target) -> Option<&Mark> {
+        self.cells.iter().find(|mark| mark.target.is(target))
+    }
+
+    /// The value beside another one in the same cell of the grid: at the right
+    /// for a positive `x`, and below for a positive `y`.
+    pub fn beside(&self, target: &Target, (x, y): (i32, i32)) -> Option<&Mark> {
+        let from = self.find(target)?;
+        let (old, middle) = (from.rect, from.rect.center());
+        let distance = |mark: &Mark| {
+            let new = mark.rect;
+            let (room, in_line) = if y != 0 {
+                let room = if y > 0 {
+                    new.top() - old.bottom()
+                } else {
+                    old.top() - new.bottom()
+                };
+                (room, new.x_range().contains(middle.x))
+            } else {
+                let room = if x > 0 {
+                    new.left() - old.right()
+                } else {
+                    old.left() - new.right()
+                };
+                (room, new.y_range().contains(middle.y))
+            };
+            (in_line && room > -1.0).then_some(room)
+        };
+        self.cells
+            .iter()
+            .filter(|mark| mark.around == from.around)
+            .filter_map(|mark| distance(mark).map(|room| (room, mark)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, mark)| mark)
+    }
+}
 
 #[derive(Default)]
 pub struct Nested {
@@ -60,8 +177,14 @@ struct Line {
 
 #[derive(Debug)]
 enum Shown {
-    Nothing,
-    Text { text: String, changed: bool },
+    /// The row has no such value, but it can be added.
+    Nothing(Arc<Target>),
+    /// Without a target, it is the name of something.
+    Text {
+        text: String,
+        changed: bool,
+        target: Option<Arc<Target>>,
+    },
     /// Elements, with their number. Without a spot, they can't be opened here.
     Closed(String, Option<Spot>),
     Open(String, Spot, Inner),
@@ -85,7 +208,7 @@ impl Origin<'_> {
 
 /// The width of a column for so many letters.
 fn width_for(letters: usize) -> f32 {
-    (letters.min(40) as f32 * 7.2 + 2.0 * PAD).max(36.0)
+    (letters.min(40) as f32 * 8.0 + 2.0 * PAD).max(36.0)
 }
 
 /// How a closed or open element is written, after its box.
@@ -100,7 +223,7 @@ pub fn count_of(value: &Value) -> Option<String> {
 impl Shown {
     fn width(&self) -> f32 {
         match self {
-            Self::Nothing => 0.0,
+            Self::Nothing(_) => 0.0,
             Self::Text { text, .. } => width_for(text.chars().count()),
             Self::Closed(label, _) => INDENT + width_for(label.chars().count()),
             Self::Open(label, _, inner) => {
@@ -208,17 +331,21 @@ impl Nested {
         if let Some(name) = only {
             rows.retain(|row| row.name == name);
         }
-        // With whether each was added.
-        let mut rows: Vec<(Row, bool)> = rows.into_iter().map(|row| (row, false)).collect();
+        let mut rows: Vec<(Arc<Row>, AddedAs)> =
+            rows.into_iter().map(|row| (Arc::new(row), None)).collect();
         if only.is_none() {
             let mut added = from.edits.added(offset);
             added.sort_by_key(|(_, added)| added.after);
             // From the last one, so that the numbers before stay right.
-            for (_, added) in added.into_iter().rev() {
+            for (key, added) in added.into_iter().rev() {
                 let at = rows.len().min(added.after as usize + 1);
-                let new = added.rows.iter().flat_map(|xml| parse(from.encoding, 0, xml));
-                let new: Vec<(Row, bool)> = new.map(|row| (row, true)).collect();
-                rows.splice(at..at, new);
+                let mut new = Vec::new();
+                for (n, xml) in added.rows.iter().enumerate() {
+                    for row in parse(from.encoding, 0, xml) {
+                        new.push((Arc::new(row), Some((key.clone(), n))));
+                    }
+                }
+                drop(rows.splice(at..at, new));
             }
         }
 
@@ -229,14 +356,14 @@ impl Nested {
         if rows.iter().all(|(row, _)| only_text(row)) {
             // Values: a name and a text in each line.
             let lines = rows.iter().take(MOST_ROWS).map(|(row, added)| {
-                let value = self.show(from, row, *added, "#text", level);
-                line(from, row, *added, vec![name(&row.name), value])
+                let value = self.show(from, row, added, "#text", level);
+                line(from, row, added, vec![name(&row.name), value])
             });
             return Some(Inner::new(None, lines.collect(), more));
         }
-        if unique && only.is_none() && rows.iter().all(|(_, added)| !added) {
+        if unique && only.is_none() && rows.iter().all(|(_, added)| added.is_none()) {
             // A record: a line for each of its elements.
-            let record = element(from.encoding, offset, bytes)?;
+            let record = Arc::new(element(from.encoding, offset, bytes)?);
             let columns: Vec<&str> = record
                 .cells
                 .iter()
@@ -245,10 +372,10 @@ impl Nested {
                 .filter(|column| !column.starts_with('@'))
                 .collect();
             let lines = columns.iter().take(MOST_ROWS).map(|&column| {
-                let value = self.show(from, &record, false, column, level);
+                let value = self.show(from, &record, &None, column, level);
                 let cells = vec![name(column), value];
                 match rows.iter().find(|(row, _)| row.name == column) {
-                    Some((row, _)) => line(from, row, false, cells),
+                    Some((row, _)) => line(from, row, &None, cells),
                     None => Line::new(cells, false, false),
                 }
             });
@@ -267,9 +394,9 @@ impl Nested {
         let lines = rows.iter().take(MOST_ROWS).map(|(row, added)| {
             let cells = columns
                 .iter()
-                .map(|column| self.show(from, row, *added, column, level));
+                .map(|column| self.show(from, row, added, column, level));
             let first = (!same).then(|| name(&row.name));
-            line(from, row, *added, first.into_iter().chain(cells).collect())
+            line(from, row, added, first.into_iter().chain(cells).collect())
         });
         let lines = lines.collect();
         if !same {
@@ -278,29 +405,45 @@ impl Nested {
         Some(Inner::new(Some(columns), lines, more))
     }
 
-    fn show(&self, from: &Origin, row: &Row, added: bool, column: &str, level: usize) -> Shown {
+    fn show(
+        &self,
+        from: &Origin,
+        row: &Arc<Row>,
+        added: &AddedAs,
+        column: &str,
+        level: usize,
+    ) -> Shown {
         let cell = row.cells.iter().find(|c| c.column == column);
+        let target = || {
+            Arc::new(Target {
+                row: Arc::clone(row),
+                column: column.to_owned(),
+                added: added.clone(),
+            })
+        };
         // Added rows are read with their changes.
-        if !added && let Some(text) = from.edits.value(row, cell, column) {
+        if added.is_none() && let Some(text) = from.edits.value(row, cell, column) {
             return Shown::Text {
                 text: shorten(text),
                 changed: true,
+                target: Some(target()),
             };
         }
         let Some(cell) = cell else {
-            return Shown::Nothing;
+            return Shown::Nothing(target());
         };
         let Some(label) = count_of(&cell.value) else {
             return match &cell.value {
                 Value::Text(text) => Shown::Text {
                     text: shorten(text),
                     changed: false,
+                    target: Some(target()),
                 },
-                _ => Shown::Nothing,
+                _ => Shown::Nothing(target()),
             };
         };
         // An added row has no place in the file yet.
-        if added || level >= MOST_LEVELS {
+        if added.is_some() || level >= MOST_LEVELS {
             return Shown::Closed(label, None);
         }
         let spot = (row.offset, column.to_owned());
@@ -324,10 +467,12 @@ fn name(name: &str) -> Shown {
     Shown::Text {
         text: name.to_owned(),
         changed: false,
+        target: None,
     }
 }
 
-fn line(from: &Origin, row: &Row, added: bool, cells: Vec<Shown>) -> Line {
+fn line(from: &Origin, row: &Row, added: &AddedAs, cells: Vec<Shown>) -> Line {
+    let added = added.is_some();
     Line::new(cells, added, !added && from.edits.is_deleted(row))
 }
 
@@ -369,14 +514,14 @@ impl Inner {
         ROW + self.height + BELOW
     }
 
-    /// Draws it at the left top corner `at`, and adds the boxes that open and
-    /// close something to `boxes`.
+    /// Draws it at the left top corner `at`, and notes in `marks` where
+    /// everything is.
     pub fn paint(
         &self,
         painter: &Painter,
         visuals: &Visuals,
         at: Pos2,
-        boxes: &mut Vec<(Rect, Spot)>,
+        marks: &mut Marks,
     ) {
         let clip = painter.clip_rect();
         let stroke = Stroke::new(1.0, visuals.weak_text_color().gamma_multiply(0.5));
@@ -403,7 +548,7 @@ impl Inner {
             if !clip.intersects(across) {
                 continue;
             }
-            self.paint_line(painter, visuals, across, line, boxes);
+            self.paint_line(painter, visuals, across, line, marks);
             painter.hline(across.x_range(), across.top(), stroke);
         }
         if self.more > 0 {
@@ -427,7 +572,7 @@ impl Inner {
         visuals: &Visuals,
         across: Rect,
         line: &Line,
-        boxes: &mut Vec<(Rect, Spot)>,
+        marks: &mut Marks,
     ) {
         use crate::compare_view::{ADDED, CHANGED, REMOVED};
         if line.deleted {
@@ -439,9 +584,28 @@ impl Inner {
         for (n, (cell, &width)) in line.cells.iter().zip(&self.widths).enumerate() {
             let rect = Rect::from_min_size(pos2(x, across.top()), vec2(width, LINE));
             x += width;
+            let target = match cell {
+                Shown::Nothing(target) => Some(target),
+                Shown::Text { target, .. } => target.as_ref(),
+                _ => None,
+            };
+            let clip = painter.clip_rect();
+            if let Some(target) = target
+                && clip.intersects(rect)
+            {
+                marks.cells.push(Mark {
+                    rect: Rect::from_x_y_ranges(rect.intersect(clip).x_range(), rect.y_range()),
+                    target: Arc::clone(target),
+                    around: marks.around,
+                });
+            }
             match cell {
-                Shown::Nothing => {}
-                Shown::Text { text: value, changed } => {
+                Shown::Nothing(_) => {}
+                Shown::Text {
+                    text: value,
+                    changed,
+                    ..
+                } => {
                     if *changed {
                         painter.rect_filled(rect, 0.0, CHANGED.gamma_multiply(0.25));
                     }
@@ -454,12 +618,12 @@ impl Inner {
                     text(painter, rect, value.clone(), color);
                 }
                 Shown::Closed(label, spot) => {
-                    paint_box(painter, visuals, rect, label, false, spot.as_ref(), boxes);
+                    paint_box(painter, visuals, rect, label, false, spot.as_ref(), marks);
                 }
                 Shown::Open(label, spot, inner) => {
-                    paint_box(painter, visuals, rect, label, true, Some(spot), boxes);
+                    paint_box(painter, visuals, rect, label, true, Some(spot), marks);
                     let at = pos2(rect.left() + INDENT, rect.bottom());
-                    inner.paint(painter, visuals, at, boxes);
+                    inner.paint(painter, visuals, at, marks);
                 }
             }
         }
@@ -482,7 +646,7 @@ pub fn paint_box(
     label: &str,
     open: bool,
     spot: Option<&Spot>,
-    boxes: &mut Vec<(Rect, Spot)>,
+    marks: &mut Marks,
 ) {
     let link = visuals.hyperlink_color;
     let Some(spot) = spot else {
@@ -503,7 +667,7 @@ pub fn paint_box(
     // Easier to hit than the square alone.
     let hit = square.expand(4.0).intersect(painter.clip_rect());
     if hit.is_positive() {
-        boxes.push((hit, spot.clone()));
+        marks.boxes.push((hit, spot.clone()));
     }
 }
 
@@ -541,12 +705,42 @@ mod tests {
 
     fn texts(line: &Line) -> Vec<String> {
         let cells = line.cells.iter().map(|cell| match cell {
-            Shown::Nothing => String::new(),
+            Shown::Nothing(_) => String::new(),
             Shown::Text { text, .. } => text.clone(),
             Shown::Closed(label, _) => format!("+{label}"),
             Shown::Open(label, ..) => format!("-{label}"),
         });
         cells.collect()
+    }
+
+    /// The value in a line of an inner table.
+    fn target(inner: &Inner, line: usize, cell: usize) -> Arc<Target> {
+        match &inner.lines[line].cells[cell] {
+            Shown::Nothing(target) => Arc::clone(target),
+            Shown::Text { target, .. } => Arc::clone(target.as_ref().unwrap()),
+            other => panic!("{other:?} is no value"),
+        }
+    }
+
+    #[test]
+    fn values_can_be_changed() {
+        let (nested, mut edits) = (Nested::default(), Edits::default());
+        for (column, line, cell, new) in [
+            ("name", 1, 1, "Oostenrijk"),
+            ("tag", 1, 1, "c & d"),
+            ("states", 0, 1, "Tirol"),
+        ] {
+            let value = target(&build(&nested, &edits, column), line, cell);
+            value.set(&mut edits, Encoding::Utf8, new).unwrap();
+            assert_eq!(value.text(&edits), new);
+            let inner = build(&nested, &edits, column);
+            assert_eq!(texts(&inner.lines[line])[cell], new);
+            assert!(target(&inner, line, cell).is(&value));
+        }
+        for _ in 0..3 {
+            edits.undo();
+        }
+        assert!(edits.is_empty());
     }
 
     #[test]

@@ -17,10 +17,12 @@ use xml_core::check::{Problem, check};
 use xml_core::convert::to_utf8;
 use xml_core::edits::Edits;
 use xml_core::find::{Hit, find};
+use xml_core::path::{Found, Path as Wish, Search};
 use xml_core::rows::{Encoding, Place, Table, is_utf16, start_of};
 use xml_core::save::{Saving, Stamp};
 use xml_core::task::Task;
 use xml_core::tools::{Source, Tool};
+use xml_core::validate::{Report, validate};
 
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
@@ -36,6 +38,8 @@ const DUPLICATE: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::D);
 const DELETE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Delete);
 const FIND: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
+const FIND_PATH: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::F);
 const FIND_NEXT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F3);
 const REPLACE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::H);
 const GO_TO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::G);
@@ -73,6 +77,8 @@ struct Document {
     levels: Vec<Level>,
     current: usize,
     edits: Edits,
+    /// Goes on after the last element that was found by its path.
+    by_path: Option<Search>,
 }
 
 impl Document {
@@ -87,6 +93,7 @@ impl Document {
             encoding: start.encoding,
             current: levels.len() - 1,
             levels,
+            by_path: None,
         })
     }
 
@@ -122,9 +129,25 @@ impl Document {
         }
         self.current = self.current.min(self.levels.len() - 1);
         self.edits = Edits::default();
+        self.by_path = None;
         self.stamp = stamp;
         self.path = path;
         Ok(())
+    }
+
+    /// Shows an element that was found, with the tables around it.
+    fn show(&mut self, found: Found) {
+        self.commit();
+        let known = self.levels.iter().zip(&found.tables);
+        let known = known.take_while(|(level, table)| level.place == **table).count();
+        // Those that are open already stay as they are.
+        self.levels.truncate(known);
+        self.levels.extend(found.tables.into_iter().skip(known).map(Level::new));
+        self.current = self.levels.len() - 1;
+        let grid = &mut self.levels[self.current].grid;
+        grid.find = found.row;
+        grid.find_column = found.column;
+        grid.notice = None;
     }
 
     /// Shows an element inside of the current table.
@@ -178,6 +201,10 @@ enum Dialog {
     /// With the text typed so far.
     GoTo(String),
     About,
+    /// The path to look for, and what is wrong with it.
+    Path(String, Option<String>),
+    /// What checking a file against a schema found.
+    Validated(Report),
     Tool(Form),
     /// What checking a file found.
     Checked(Option<Problem>),
@@ -196,6 +223,13 @@ pub struct App {
     job: Option<Job>,
     /// The file is being looked through for mistakes.
     checking: Option<Task<Option<Problem>>>,
+    /// The file is checked against a schema.
+    validating: Option<Task<Report>>,
+    /// An element is looked for by its path.
+    path_search: Option<Task<(Search, Option<Found>)>>,
+    /// The last path, and whether it was looked for after `wanted`.
+    path_text: String,
+    path_was_last: bool,
     /// What was looked for last.
     wanted: Option<Wanted>,
     /// A file that has to be converted before it can be opened.
@@ -241,6 +275,10 @@ impl App {
             title: String::new(),
             job: None,
             checking: None,
+            validating: None,
+            path_search: None,
+            path_text: String::new(),
+            path_was_last: false,
             wanted: None,
             utf16: None,
             backup: false,
@@ -261,6 +299,8 @@ impl App {
         // First, so that work on the last file ends.
         self.document = None;
         self.checking = None;
+        self.validating = None;
+        self.path_search = None;
         self.utf16 = is_utf16(path).then(|| path.to_owned());
         match Document::open(path) {
             Ok(document) => self.document = Some(document),
@@ -570,6 +610,120 @@ impl App {
         }
     }
 
+    /// Finds the next one of what was looked for last.
+    fn find_next(&mut self) {
+        if self.path_was_last {
+            self.search_path();
+        } else if self.wanted.is_some() {
+            self.search(true);
+        } else {
+            self.ask_tool(Kind::Find);
+        }
+    }
+
+    /// Looks for the next element with the last path.
+    fn search_path(&mut self) {
+        let Some(document) = &mut self.document else {
+            return;
+        };
+        document.commit();
+        let mut search = match (document.by_path.take(), Wish::parse(&self.path_text)) {
+            (Some(search), _) => search,
+            (None, Ok(path)) => Search::new(path, document.encoding),
+            (None, Err(why)) => {
+                self.dialog = Some(Dialog::Path(self.path_text.clone(), Some(why)));
+                return;
+            }
+        };
+        let path = document.path.clone();
+        let task = Task::start(document.stamp.len, move |progress| {
+            let found = search.next(&path, progress)?;
+            Ok((search, found))
+        });
+        match task {
+            Ok(task) => self.path_search = Some(task),
+            Err(error) => self.notice(error.to_string()),
+        }
+    }
+
+    /// Shows a message below the table.
+    fn notice(&mut self, text: String) {
+        if let Some(document) = &mut self.document {
+            document.levels[document.current].grid.notice = Some(text);
+        }
+    }
+
+    fn start_validating(&mut self) {
+        let Some(document) = &mut self.document else {
+            return;
+        };
+        document.commit();
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Choose the schema")
+            .add_filter("XSD schemas", &["xsd"])
+            .add_filter("All files", &["*"]);
+        if let Some(folder) = document.path.parent() {
+            dialog = dialog.set_directory(folder);
+        }
+        let Some(schema) = dialog.pick_file() else {
+            return;
+        };
+        let (path, encoding) = (document.path.clone(), document.encoding);
+        let task = Task::start(document.stamp.len, move |progress| {
+            validate(&path, encoding, &schema, progress)
+        });
+        match task {
+            Ok(task) => self.validating = Some(task),
+            Err(error) => self.notice(error.to_string()),
+        }
+    }
+
+    /// Shows how far reading the file for a path or a schema is, and ends it.
+    fn reading(&mut self, ctx: &Context) {
+        if let Some(task) = &self.path_search {
+            match task.take() {
+                None => {
+                    if wait(ctx, "Searching…", task.progress()) {
+                        self.path_search = None;
+                    }
+                }
+                Some(result) => {
+                    self.path_search = None;
+                    ctx.request_repaint();
+                    match result {
+                        Ok((search, Some(found))) => {
+                            if let Some(document) = &mut self.document {
+                                document.show(found);
+                                document.by_path = Some(search);
+                            }
+                        }
+                        Ok((_, None)) => self.notice(
+                            "Nothing more was found. F3 starts at the top of the file.".into(),
+                        ),
+                        Err(error) => self.notice(error.to_string()),
+                    }
+                }
+            }
+        }
+        if let Some(task) = &self.validating {
+            match task.take() {
+                None => {
+                    if wait(ctx, "Checking against the schema…", task.progress()) {
+                        self.validating = None;
+                    }
+                }
+                Some(result) => {
+                    self.validating = None;
+                    ctx.request_repaint();
+                    self.dialog = Some(match result {
+                        Ok(report) => Dialog::Validated(report),
+                        Err(error) => Dialog::Error(error.to_string()),
+                    });
+                }
+            }
+        }
+    }
+
     fn start_check(&mut self) {
         let Some(document) = &mut self.document else {
             return;
@@ -692,6 +846,10 @@ impl App {
             if pressed(&INSERT) {
                 self.command(Command::InsertRow);
             }
+            // Before Find, which has the same letter.
+            if pressed(&FIND_PATH) {
+                self.dialog = Some(Dialog::Path(self.path_text.clone(), None));
+            }
             if pressed(&FIND) {
                 self.ask_tool(Kind::Find);
             }
@@ -699,11 +857,7 @@ impl App {
                 self.ask_tool(Kind::Replace);
             }
             if pressed(&FIND_NEXT) {
-                if self.wanted.is_some() {
-                    self.search(true);
-                } else {
-                    self.ask_tool(Kind::Find);
-                }
+                self.find_next();
             }
             if pressed(&GO_TO) {
                 self.dialog = Some(Dialog::GoTo(String::new()));
@@ -822,8 +976,12 @@ impl App {
                 if item(ui, has_table, "Find…", &FIND) {
                     self.ask_tool(Kind::Find);
                 }
-                if item(ui, has_table && self.wanted.is_some(), "Find next", &FIND_NEXT) {
-                    self.search(true);
+                if item(ui, has_table, "Find by path…", &FIND_PATH) {
+                    self.dialog = Some(Dialog::Path(self.path_text.clone(), None));
+                }
+                let again = self.path_was_last || self.wanted.is_some();
+                if item(ui, has_table && again, "Find next", &FIND_NEXT) {
+                    self.find_next();
                 }
                 if item(ui, has_table, "Replace…", &REPLACE) {
                     self.ask_tool(Kind::Replace);
@@ -886,6 +1044,9 @@ impl App {
                 };
                 if plain(ui, "Check the XML".to_owned()) {
                     self.start_check();
+                }
+                if plain(ui, "Check against a schema (XSD)…".to_owned()) {
+                    self.start_validating();
                 }
                 for group in [
                     &[Kind::Sort, Kind::Filter, Kind::Unique][..],
@@ -1051,6 +1212,7 @@ impl App {
         let mut answer = None;
         let mut show = None;
         let mut restart = None;
+        let mut path = None;
         let columns = match (&self.dialog, &self.document) {
             (Some(Dialog::Tool(_)), Some(d)) => d.levels[d.current].grid.column_names(),
             _ => Vec::new(),
@@ -1109,12 +1271,92 @@ impl App {
                         let level = &mut document.levels[document.current];
                         let rows = level.table.as_ref().map_or(0, |t| t.index.rows());
                         let row = row.clamp(1, rows.max(1)) - 1;
-                        level.grid.selected.0 = row;
-                        // With some rows above it. The table keeps this in range.
-                        level.grid.scroll.top = row.saturating_sub(5) as f64;
+                        level.grid.go_to(row);
                     }
                 }
                 shown.inner || shown.should_close()
+            }
+            Some(Dialog::Path(text, wrong)) => {
+                let shown = egui::Modal::new(Id::unique("find by path")).show(ctx, |ui| {
+                    ui.set_width(460.0);
+                    ui.heading("Find by path");
+                    ui.add_space(6.0);
+                    let edit = egui::TextEdit::singleline(text)
+                        .hint_text("//order[city='Linz']/total")
+                        .desired_width(f32::INFINITY);
+                    let edit = ui.add(edit);
+                    if edit.changed() {
+                        *wrong = None;
+                    }
+                    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if !enter {
+                        edit.request_focus();
+                    }
+                    if let Some(wrong) = wrong {
+                        ui.colored_label(ui.visuals().error_fg_color, wrong.as_str());
+                    }
+                    ui.add_space(6.0);
+                    for (example, what) in PATHS {
+                        ui.horizontal(|ui| {
+                            ui.monospace(example);
+                            ui.weak(what);
+                        });
+                    }
+                    ui.weak("This looks through the whole file, as it was last saved.");
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let find = ui.button("Find").clicked();
+                        (enter || find, ui.button("Cancel").clicked())
+                    })
+                    .inner
+                });
+                let (find, cancel) = shown.inner;
+                if find {
+                    match Wish::parse(text) {
+                        Ok(_) => path = Some(text.clone()),
+                        Err(why) => *wrong = Some(why),
+                    }
+                }
+                path.is_some() || cancel || shown.should_close()
+            }
+            Some(Dialog::Validated(report)) => {
+                let shown = egui::Modal::new(Id::unique("validated")).show(ctx, |ui| {
+                    ui.set_width(600.0);
+                    let count = report.problems.len();
+                    ui.heading(match count {
+                        0 => "The file fits the schema".to_owned(),
+                        1 => "1 problem was found".to_owned(),
+                        _ if report.stopped => format!("The first {count} problems"),
+                        _ => format!("{count} problems were found"),
+                    });
+                    ui.add_space(6.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(380.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for problem in &report.problems {
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.small_button("Show").clicked() {
+                                        show = Some(problem.offset);
+                                    }
+                                    if problem.line > 0 {
+                                        ui.weak(format!("Line {}", grouped(problem.line)));
+                                    }
+                                    ui.label(problem.text.as_str());
+                                });
+                            }
+                            if !report.notes.is_empty() {
+                                ui.add_space(6.0);
+                                ui.strong("Not checked, because the app does not support it or it is missing:");
+                                for note in &report.notes {
+                                    ui.weak(format!("• {note}"));
+                                }
+                            }
+                        });
+                    ui.add_space(6.0);
+                    ui.button("OK").clicked()
+                });
+                shown.inner || shown.should_close() || show.is_some()
             }
             Some(Dialog::Tool(form)) => match form.show(ctx, &columns) {
                 Answer::None => false,
@@ -1197,12 +1439,21 @@ impl App {
         if let Some(offset) = show {
             self.show_position(offset);
         }
+        if let Some(path) = path {
+            self.path_text = path;
+            self.path_was_last = true;
+            if let Some(document) = &mut self.document {
+                document.by_path = None;
+            }
+            self.search_path();
+        }
         if let Some(app) = restart {
             self.leave(ctx, Leave::Restart(app));
         }
         match answer {
             Some((_, Answer::Find(wanted))) => {
                 self.wanted = Some(wanted);
+                self.path_was_last = false;
                 self.search(false);
             }
             Some((kind, Answer::Run(tool))) => self.run_tool(kind, tool),
@@ -1214,6 +1465,29 @@ impl App {
             None => {}
         }
     }
+}
+
+/// Examples of paths to find.
+const PATHS: [(&str, &str); 5] = [
+    ("//order", "at any depth"),
+    ("/shop/orders/order[3]", "from the root, the third one"),
+    ("//order[@id='7']", "with this attribute"),
+    ("//order[city='Linz' and total>100]", "with these values"),
+    ("//order[contains(city, 'burg')]/@id", "with a part of a text"),
+];
+
+/// A window for work that takes some time. Returns true when it should stop.
+fn wait(ctx: &Context, title: &str, progress: f32) -> bool {
+    let shown = egui::Modal::new(Id::unique("wait")).show(ctx, |ui| {
+        ui.set_width(300.0);
+        ui.heading(title);
+        ui.add_space(6.0);
+        ui.add(egui::ProgressBar::new(progress).show_percentage());
+        ui.add_space(6.0);
+        ui.button("Stop").clicked()
+    });
+    ctx.request_repaint_after(Duration::from_millis(50));
+    shown.inner
 }
 
 const HEART: egui::Color32 = egui::Color32::from_rgb(0xE2, 0x4A, 0x5A);
@@ -1326,7 +1600,8 @@ fn status(ui: &mut Ui, table: &Table, notice: Option<&str>, size: u64, path: &Pa
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let working = self.job.is_some() || self.checking.is_some();
+        let reading = self.path_search.is_some() || self.validating.is_some();
+        let working = self.job.is_some() || self.checking.is_some() || reading;
         let busy = working || self.update.installing();
         if ctx.input(|i| i.viewport().close_requested()) && !self.leaving {
             let unsaved = self.document.as_ref().is_some_and(Document::unsaved);
@@ -1364,6 +1639,7 @@ impl eframe::App for App {
         self.dialogs(&ctx);
         self.saving(&ctx);
         self.checking(&ctx);
+        self.reading(&ctx);
         chrome::edges(&ctx);
     }
 }

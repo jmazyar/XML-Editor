@@ -49,6 +49,7 @@
 - **Tables inside tables.** Open nested elements right in their row, or as a table of their own, as deep as the file goes.
 - **Editing with undo.** Change values, and add, copy, or delete rows. Changes are marked in color until you save.
 - **Safe saving.** The new file is written completely before it replaces the old one.
+- **Search by path**, as in XPath, and **checking against XSD schemas**, at any size.
 - **Tools for whole tables.** Find and replace, sort, filter, remove duplicates, rename or add columns, split and join files, and export to CSV or JSON, all without loading the file.
 - **Fast comparison** of two files of any size: XML, text, CSV, JSON, logs, and more. Copy differences from one file to the other, or edit them.
 - **Updates only when you ask.** **Help → About** checks for a newer build and installs it with one click.
@@ -90,7 +91,7 @@ The app looks for the main table of the file and shows it at once. The bar at th
 - **Columns:** `name` is an element, `@name` an attribute of the row, `name/@attribute` an attribute of an element in the row, and `#text` the row's own text. New columns are added when you reach rows that have them. Drag the edge of a column's name to change its width.
 - **Nested elements** are shown as a small **+** box with the number of elements inside. **3 ×** means that the row has three elements of that name.
 - **Open them in the row** with a click on the box, or with **Space**. **View → Open all nested elements in the rows** does it for the whole table, at every level. Each element shows up to 50 rows in place.
-- **Open one as a table** with a double-click beside the box, or with **Enter**. This is also the way to edit what is inside.
+- **Open one as a table** with a double-click beside the box, or with **Enter**.
 - **The path** above the table shows where you are, such as `shop › orders › order`. Click any part of it to go there.
 - **Any row** opens as a table with a double-click on its **Element** column.
 - **Copy** the selected value with **Ctrl+C**, or from the menu of the right mouse button.
@@ -103,6 +104,7 @@ The app looks for the main table of the file and shows it at once. The bar at th
 - **Rows:** insert, duplicate, or delete the selected row from the **Edit** menu or the menu of the right mouse button. Deleted rows stay visible, crossed out, until you save, and you can bring them back.
 - **Colors:** orange cells were changed, green rows are new, and red rows will be deleted.
 - Special letters such as `&` and `<` are written correctly for you. Everything you did not change stays exactly as it was in the file.
+- **Values inside of opened elements** are changed in the same way, right where they are. The arrow keys go from one to the next. To add or delete rows there, open the element as a table.
 - Values that contain other elements or comments are edited by opening them as a table.
 
 **Save** writes a complete new file beside the old one, and only then puts it in its place. If the disk is full or the power fails before that, the old file is still intact. This needs free space of about the size of the file. If another program changed the file in the meantime, the app does not overwrite it.
@@ -111,6 +113,19 @@ The app looks for the main table of the file and shows it at once. The bar at th
 
 - **Edit → Find** looks for a text in all values of the current table, including nested elements, from the selected row on. **F3** goes to the next row with a match, and starts again at the top after the last one. It searches the file as it was last saved.
 - **Edit → Replace** changes a text in all columns or in one. The names of elements and attributes are never touched.
+
+- **Edit → Find by path** looks through the whole file for elements at any depth, written as in XPath, and opens the table they are in. **F3** goes on to the next one.
+
+| Path | Finds |
+| --- | --- |
+| `//order` | Every `order`, at any depth |
+| `/shop/orders/order[3]` | The third one, from the root element |
+| `//order[@id='7']` | Those with this attribute |
+| `//order[city='Linz' and total>100]` | Those with these values |
+| `//order[contains(city, 'burg')]/@id` | The `id` of those with a part of a text. `starts-with` works too. |
+| `/shop/*/order[note]` | Those with a `note`, in any element |
+
+Prefixes of names can be left out. Conditions look at the first 256 KB of an element. Other parts of XPath, such as `or`, `..`, and functions, are not supported.
 
 Without **Match capital letters**, small and capital letters from A to Z count as the same.
 
@@ -121,6 +136,7 @@ The **Tools** menu works on every row of the table that is shown. To work on a n
 | Tool | What it does |
 | --- | --- |
 | **Check the XML** | Finds the first mistake, such as tags that do not match, and shows where it is |
+| **Check against a schema (XSD)** | Lists the first 100 places where the file does not fit an XSD schema: elements, their order and number, attributes, and values |
 | **Sort rows** | By any column. Numbers are sorted as numbers, and rows without a value go first. |
 | **Keep or remove rows** | Those where a column contains or equals a text, is more or less than a number, or is not empty |
 | **Remove duplicates** | Keeps the first of the rows that agree in a column, or in everything |
@@ -131,6 +147,8 @@ The **Tools** menu works on every row of the table that is shown. To work on a n
 | **Export as CSV** or **JSON** | For Excel, databases, and scripts |
 
 Each tool, and **Replace**, asks for the name of a new file and leaves the open one alone, unless you choose the same name. Changes that you did not save yet are included in the new file.
+
+The schema check covers XSD 1.0, apart from uniqueness and references (`key`, `keyref`, `unique`, `ID`). If a schema uses these or something else that is not checked, the result says so. Only schema files on your computer are read.
 
 **Undo** does not cover these tools, so keep the original until you have looked at the result. Sorting needs free disk space of up to twice the size of the file. Removing duplicates needs memory for every different row, about 40 MB for a million.
 
@@ -169,6 +187,7 @@ On macOS, use **Cmd** instead of **Ctrl**, and **Option** instead of **Alt**.
 | **Ctrl+D** | Compare files |
 | **Ctrl+G** | Go to a row |
 | **Ctrl+F**, **F3** | Find, find the next one |
+| **Ctrl+Shift+F** | Find by path |
 | **Ctrl+H** | Replace |
 | **Ctrl+S**, **Ctrl+Shift+S** | Save, save under another name |
 | **Ctrl+Z**, **Ctrl+Y** | Undo, redo |

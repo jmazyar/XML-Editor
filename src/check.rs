@@ -19,6 +19,20 @@ pub struct Problem {
 /// Something wrong at a position of the bytes that were looked at.
 type Wrong = (usize, String);
 
+/// Looks at the elements of a file while it is checked.
+pub(crate) trait Visitor {
+    /// `text` is what is between the last piece of markup and this one, `tag`,
+    /// which is at `at` in the file.
+    fn token(&mut self, kind: Kind, text: &[u8], tag: &[u8], at: u64);
+    /// What it found since the last time, by position. Their lines are filled in
+    /// afterwards.
+    fn found(&mut self) -> &mut [Problem];
+    /// Takes over what it found.
+    fn keep(&mut self);
+    /// Nothing more has to be read.
+    fn is_over(&self) -> bool;
+}
+
 struct Checker {
     encoding: Encoding,
     /// The names of the elements that are open, and their positions.
@@ -32,7 +46,17 @@ pub fn check(
     encoding: Encoding,
     progress: &mut dyn FnMut(u64) -> bool,
 ) -> io::Result<Option<Problem>> {
-    check_from(&mut File::open(path)?, encoding, progress)
+    check_from(&mut File::open(path)?, encoding, None, progress)
+}
+
+/// The same, with every element shown to `visitor`.
+pub(crate) fn check_with(
+    file: &mut dyn Read,
+    encoding: Encoding,
+    visitor: &mut dyn Visitor,
+    progress: &mut dyn FnMut(u64) -> bool,
+) -> io::Result<Option<Problem>> {
+    check_from(file, encoding, Some(visitor), progress)
 }
 
 fn lines(bytes: &[u8]) -> u64 {
@@ -42,6 +66,7 @@ fn lines(bytes: &[u8]) -> u64 {
 fn check_from(
     file: &mut dyn Read,
     encoding: Encoding,
+    mut visitor: Option<&mut dyn Visitor>,
     progress: &mut dyn FnMut(u64) -> bool,
 ) -> io::Result<Option<Problem>> {
     let mut checker = Checker {
@@ -69,6 +94,12 @@ fn check_from(
                     let found = checker.token(token.kind, &buffer[start..end], token.start);
                     found.map(|(n, text)| (start + n, text))
                 });
+                if wrong.is_none()
+                    && let Some(visitor) = &mut visitor
+                {
+                    let (text, tag) = (&buffer[at..start], &buffer[start..end]);
+                    visitor.token(token.kind, text, tag, token.start);
+                }
                 at = end;
                 if wrong.is_some() {
                     ControlFlow::Break(())
@@ -76,6 +107,19 @@ fn check_from(
                     ControlFlow::Continue(())
                 }
             });
+        }
+        if let Some(visitor) = &mut visitor {
+            for problem in visitor.found() {
+                // The start of an element may be gone already.
+                problem.line = match problem.offset.checked_sub(base) {
+                    Some(n) => line + lines(&buffer[..n as usize]) + 1,
+                    None => 0,
+                };
+            }
+            visitor.keep();
+            if visitor.is_over() {
+                return Ok(None);
+            }
         }
         if let Some((n, text)) = wrong {
             return Ok(Some(Problem {
@@ -254,7 +298,7 @@ mod tests {
     use super::*;
 
     fn problem(xml: &[u8]) -> Option<Problem> {
-        check_from(&mut &xml[..], Encoding::Utf8, &mut |_| true).unwrap()
+        check_from(&mut &xml[..], Encoding::Utf8, None, &mut |_| true).unwrap()
     }
 
     #[test]

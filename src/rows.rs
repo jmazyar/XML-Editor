@@ -124,7 +124,7 @@ pub fn start_of(path: &Path) -> io::Result<Start> {
     Ok(Start { encoding, path })
 }
 
-fn encoding_of(bytes: &[u8]) -> io::Result<Encoding> {
+pub(crate) fn encoding_of(bytes: &[u8]) -> io::Result<Encoding> {
     let head = &bytes[..bytes.len().min(200)];
     let head = String::from_utf8_lossy(head).to_ascii_lowercase();
     let head = head.trim_start_matches('\u{feff}');

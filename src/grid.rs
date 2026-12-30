@@ -2,7 +2,7 @@
 //! sight are read and drawn.
 
 use crate::compare_view::{ADDED, CHANGED, REMOVED};
-use crate::nested::{self, Nested, Spot};
+use crate::nested::{self, Marks, Nested, Spot, Target};
 use crate::scroll::{self, BAR, Scroll, grouped, row_after_keys};
 use eframe::egui;
 use egui::text::{LayoutJob, TextWrapping};
@@ -105,10 +105,16 @@ struct Added {
     rows: Vec<Arc<Vec<Row>>>,
 }
 
+/// A value: in a column of the grid, or in an inner table.
+#[derive(Clone)]
+enum At {
+    Cell(Seen, usize),
+    Inner(Arc<Target>),
+}
+
 /// A value that is being typed.
 struct Editing {
-    seen: Seen,
-    column: usize,
+    at: At,
     text: String,
     /// In a window of its own, for long text.
     large: bool,
@@ -141,7 +147,7 @@ pub struct Setting<'a> {
 
 /// The width of a new column whose longest text has so many letters.
 fn width_for(letters: usize) -> f32 {
-    (letters as f32 * 7.5 + 2.0 * PAD).clamp(60.0, 320.0)
+    (letters as f32 * 8.0 + 2.0 * PAD).clamp(60.0, 320.0)
 }
 
 pub struct Grid {
@@ -152,8 +158,10 @@ pub struct Grid {
     pub scroll: Scroll,
     left: f32,
     nested: Nested,
-    /// The boxes on screen that open and close something.
-    boxes: Vec<(Rect, Spot)>,
+    /// The parts of inner tables on screen.
+    marks: Marks,
+    /// The selected value in an inner table of the selected cell.
+    inside: Option<Arc<Target>>,
     /// How many rows were in sight, if some are higher than others.
     in_sight: f64,
     /// The selected row and column.
@@ -186,7 +194,8 @@ impl Default for Grid {
             scroll: Scroll::default(),
             left: 0.0,
             nested: Nested::default(),
-            boxes: Vec::new(),
+            marks: Marks::default(),
+            inside: None,
             in_sight: 0.0,
             selected: (0, 0),
             added: Vec::new(),
@@ -228,24 +237,42 @@ impl Grid {
     pub fn keep_place(&mut self) {
         self.kept = Some((self.scroll.top, self.selected.0));
         self.nested.forget();
+        self.inside = None;
         self.revision = None;
     }
 
     /// Takes over the value that is being typed, if any.
     pub fn commit(&mut self, edits: &mut Edits, encoding: Encoding) {
         if let Some(editing) = self.editing.take() {
-            self.set(edits, encoding, &editing.seen, editing.column, &editing.text);
+            self.set(edits, encoding, &editing.at, &editing.text);
         }
     }
 
-    fn set(
-        &mut self,
-        edits: &mut Edits,
-        encoding: Encoding,
-        seen: &Seen,
-        column: usize,
-        text: &str,
-    ) {
+    /// Goes to a row, with some rows above it.
+    pub fn go_to(&mut self, row: u64) {
+        self.inside = None;
+        self.selected.0 = row;
+        // The table keeps this in range.
+        self.scroll.top = row.saturating_sub(5) as f64;
+    }
+
+    /// The selected value, which is in the row `seen`.
+    fn at(&self, seen: &Seen) -> At {
+        match &self.inside {
+            Some(target) => At::Inner(Arc::clone(target)),
+            None => At::Cell(seen.clone(), self.selected.1),
+        }
+    }
+
+    fn set(&mut self, edits: &mut Edits, encoding: Encoding, at: &At, text: &str) {
+        let (seen, column) = match at {
+            At::Cell(seen, column) => (seen, *column),
+            At::Inner(target) => {
+                let result = target.set(edits, encoding, text);
+                self.notice = result.err().map(str::to_owned);
+                return;
+            }
+        };
         let name = &self.columns[column].name;
         let result = if column == 0 {
             Err("To rename all rows, use Tools → Rename.")
@@ -265,23 +292,28 @@ impl Grid {
     }
 
     /// Lets the user type in a cell, in place of its value or after it.
-    fn edit(&mut self, edits: &Edits, seen: &Seen, column: usize, typed: Option<String>, large: bool) {
-        let name = &self.columns[column].name;
-        let refused = if column == 0 {
-            Some("To rename all rows, use Tools → Rename.")
-        } else if seen.deleted(edits) {
-            Some("This row is deleted. Bring it back to edit it.")
-        } else {
-            Edits::check(seen.row(), seen.cell(name), name).err()
+    fn edit(&mut self, edits: &Edits, at: At, typed: Option<String>, large: bool) {
+        let (refused, old) = match &at {
+            At::Inner(target) => (target.check(edits).err(), Some(target.text(edits))),
+            At::Cell(seen, column) => {
+                let name = &self.columns[*column].name;
+                let refused = if *column == 0 {
+                    Some("To rename all rows, use Tools → Rename.")
+                } else if seen.deleted(edits) {
+                    Some("This row is deleted. Bring it back to edit it.")
+                } else {
+                    Edits::check(seen.row(), seen.cell(name), name).err()
+                };
+                (refused, seen.text(edits, name))
+            }
         };
         self.notice = refused.map(str::to_owned);
         if refused.is_some() {
             return;
         }
-        let text = typed.or_else(|| seen.text(edits, name)).unwrap_or_default();
+        let text = typed.or(old).unwrap_or_default();
         self.editing = Some(Editing {
-            seen: seen.clone(),
-            column,
+            at,
             large: large || text.contains('\n') || text.chars().count() > SHOWN,
             text,
             focused: false,
@@ -295,7 +327,7 @@ impl Grid {
         let result: std::io::Result<bool> = match (command, &seen.source) {
             (Command::Edit | Command::EditLarge, _) => {
                 let large = command == Command::EditLarge;
-                self.edit(edits, seen, self.selected.1, None, large);
+                self.edit(edits, self.at(seen), None, large);
                 return;
             }
             (Command::DeleteRow, Source::File(_)) => edits
@@ -331,6 +363,7 @@ impl Grid {
         match result {
             Ok(added) => {
                 self.notice = None;
+                self.inside = None;
                 // On to the new row.
                 self.selected.0 += u64::from(added);
             }
@@ -482,6 +515,7 @@ impl Grid {
     }
 
     fn toggle(&mut self, spot: Spot) {
+        self.inside = None;
         self.nested.toggle(spot);
         self.narrow();
     }
@@ -584,6 +618,7 @@ impl Grid {
     pub fn show(&mut self, ui: &mut Ui, mut setting: Setting) -> Option<Place> {
         self.read_added(&setting);
         if self.nested.set_all(setting.nested) {
+            self.inside = None;
             self.narrow();
         }
         let all = ui.available_rect_before_wrap();
@@ -616,9 +651,7 @@ impl Grid {
         if let Some(offset) = self.find {
             if let Some(row) = setting.table.row_at(offset) {
                 self.find = None;
-                let row = self.on_screen(row);
-                self.selected.0 = row;
-                self.scroll.top = row as f64 - 5.0;
+                self.go_to(self.on_screen(row));
             } else if setting.table.index.done() {
                 self.find = None;
             }
@@ -627,7 +660,7 @@ impl Grid {
         let response = ui.interact(body, id, Sense::click());
         // A box that was pressed, where it was drawn last.
         let pressed = response.interact_pointer_pos().and_then(|at| {
-            let pressed = self.boxes.iter().find(|(rect, _)| rect.contains(at));
+            let pressed = self.marks.boxes.iter().find(|(rect, _)| rect.contains(at));
             pressed.map(|(_, spot)| spot.clone())
         });
         if response.clicked()
@@ -644,7 +677,29 @@ impl Grid {
         if response.contains_pointer() {
             self.left -= ui.input(|i| i.smooth_scroll_delta().x);
         }
-        if keys && rows > 0 {
+        // Within an inner table first.
+        let mut moved = false;
+        if keys && let Some(inside) = self.inside.clone() {
+            let (x, y, escape) = ui.input(|i| {
+                let times = |key| i.num_presses(key) as i32;
+                (
+                    times(Key::ArrowRight) - times(Key::ArrowLeft),
+                    times(Key::ArrowDown) - times(Key::ArrowUp),
+                    i.key_pressed(Key::Escape),
+                )
+            });
+            if escape {
+                self.inside = None;
+            } else if (x, y) != (0, 0) {
+                moved = self.step(&mut setting, &inside, (x, y), body, rows);
+                if !moved {
+                    // Up and to the left, the cell around it comes first.
+                    self.inside = None;
+                    moved = x < 0 || y < 0;
+                }
+            }
+        }
+        if keys && rows > 0 && !moved {
             let page = if self.nested.any() { self.in_sight } else { in_view };
             let row = row_after_keys(ui, self.selected.0, rows, page);
             let (right, left) =
@@ -721,6 +776,11 @@ impl Grid {
         {
             self.commit(setting.edits, setting.table.encoding());
             self.selected = under;
+            self.inside = response.interact_pointer_pos().and_then(|at| {
+                let mut cells = self.marks.cells.iter();
+                let mark = cells.find(|m| m.around == under && m.rect.contains(at))?;
+                Some(Arc::clone(&mark.target))
+            });
         }
 
         // The selected cell.
@@ -738,8 +798,14 @@ impl Grid {
         if let Some(seen) = &selected {
             let column = self.selected.1;
             let name = self.columns[column].name.clone();
-            let place = self.place(seen.row(), column);
-            let shown = if column == 0 {
+            let inside = self.inside.clone();
+            let place = match inside {
+                Some(_) => None,
+                None => self.place(seen.row(), column),
+            };
+            let shown = if let Some(target) = &inside {
+                target.text(setting.edits)
+            } else if column == 0 {
                 seen.row().name.clone()
             } else {
                 seen.text(setting.edits, &name).unwrap_or_default()
@@ -754,6 +820,7 @@ impl Grid {
             }
             // Space opens or closes elements in place.
             if keys
+                && inside.is_none()
                 && seen.has_place()
                 && let Some(cell) = seen.cell(&name)
                 && nested::count_of(&cell.value).is_some()
@@ -816,8 +883,16 @@ impl Grid {
             }
         }
 
-        self.boxes = self.paint_rows(ui, &setting, (&seen, &spread), (all, body), &edges);
-        if let Some(&x) = edges.get(self.selected.1)
+        self.marks = self.paint_rows(ui, &setting, (&seen, &spread), (all, body), &edges);
+        if let Some(inside) = &self.inside {
+            if let Some(mark) = self.marks.find(inside) {
+                let stroke = ui.visuals().selection.stroke;
+                ui.painter_at(body)
+                    .rect_stroke(mark.rect, 0.0, stroke, StrokeKind::Inside);
+                // As it was read last.
+                self.inside = Some(Arc::clone(&mark.target));
+            }
+        } else if let Some(&x) = edges.get(self.selected.1)
             && let Some(row) = spread.iter().find(|s| s.number == self.selected.0)
         {
             let size = vec2(self.columns[self.selected.1].width, row.height);
@@ -893,11 +968,39 @@ impl Grid {
         let column = (self.selected.1 + right).min(self.columns.len() - 1);
         let column = column.saturating_sub(left);
         if (row, column) != self.selected {
+            self.inside = None;
             self.selected = (row, column);
             self.notice = None;
             self.show_row(setting, row, body.height());
             self.show_column(column, body.width());
         }
+    }
+
+    /// Goes from a value in an inner table to the one beside it. Returns false
+    /// if there is none.
+    fn step(
+        &mut self,
+        setting: &mut Setting,
+        from: &Target,
+        direction: (i32, i32),
+        body: Rect,
+        rows: u64,
+    ) -> bool {
+        let Some(mark) = self.marks.beside(from, direction) else {
+            return false;
+        };
+        let rect = mark.rect;
+        self.inside = Some(Arc::clone(&mark.target));
+        self.notice = None;
+        // Keeps the value after it in sight, for the next step.
+        let below = rect.bottom() + rect.height() - body.bottom();
+        let above = body.top() - rect.top() + rect.height();
+        if below > 0.0 && direction.1 > 0 {
+            self.roll(setting, below, rows);
+        } else if above > 0.0 && direction.1 < 0 {
+            self.roll(setting, -above, rows);
+        }
+        true
     }
 
     /// Keys that act on the selected cell.
@@ -909,24 +1012,24 @@ impl Grid {
         shown: &str,
         command: &mut Option<Command>,
     ) {
-        let column = self.selected.1;
+        let at = self.at(seen);
         let encoding = setting.table.encoding();
         for event in ui.input(|i| i.events.clone()) {
             match event {
                 Event::Copy => ui.ctx().copy_text(shown.to_owned()),
                 Event::Cut => {
                     ui.ctx().copy_text(shown.to_owned());
-                    self.set(setting.edits, encoding, seen, column, "");
+                    self.set(setting.edits, encoding, &at, "");
                 }
                 Event::Paste(text) => {
                     // Copied cells and lines often end with a line break.
                     let text = text.trim_end_matches(['\r', '\n']).replace("\r\n", "\n");
-                    self.set(setting.edits, encoding, seen, column, &text);
+                    self.set(setting.edits, encoding, &at, &text);
                 }
                 // Typing starts a new value.
                 Event::Text(typed) => match &mut self.editing {
                     Some(editing) => editing.text.push_str(&typed),
-                    None => self.edit(setting.edits, seen, column, Some(typed), false),
+                    None => self.edit(setting.edits, at.clone(), Some(typed), false),
                 },
                 Event::Key {
                     key: Key::Delete,
@@ -937,7 +1040,7 @@ impl Grid {
                     if modifiers.command {
                         *command = Some(Command::DeleteRow);
                     } else {
-                        self.set(setting.edits, encoding, seen, column, "");
+                        self.set(setting.edits, encoding, &at, "");
                     }
                 }
                 Event::Key {
@@ -957,8 +1060,8 @@ impl Grid {
         (seen, spread): (&[Seen], &[Spread]),
         (all, body): (Rect, Rect),
         edges: &[f32],
-    ) -> Vec<(Rect, Spot)> {
-        let mut boxes = Vec::new();
+    ) -> Marks {
+        let mut marks = Marks::default();
         let edits = &*setting.edits;
         let visuals = ui.visuals();
         let painter = ui.painter_at(body);
@@ -1023,13 +1126,14 @@ impl Grid {
                         &label,
                         open,
                         spot.as_ref(),
-                        &mut boxes,
+                        &mut marks,
                     );
                     if let Some(inner) = inner {
                         let mut room = rect;
                         room.max.y = bottom;
                         let painter = painter.with_clip_rect(room.intersect(body));
-                        inner.paint(&painter, visuals, nested::start_in(rect), &mut boxes);
+                        marks.around = (seen.number, n);
+                        inner.paint(&painter, visuals, nested::start_in(rect), &mut marks);
                     }
                 }
             }
@@ -1043,7 +1147,7 @@ impl Grid {
         for (x, column) in edges.iter().zip(&self.columns) {
             painter.vline(x + column.width, body.y_range(), line_of(ui));
         }
-        boxes
+        marks
     }
 
     /// The text field over a cell, or the window for long text.
@@ -1060,7 +1164,10 @@ impl Grid {
             return;
         };
         if editing.large {
-            let title = self.columns[editing.column].name.clone();
+            let title = match &editing.at {
+                At::Cell(_, column) => self.columns[*column].name.clone(),
+                At::Inner(target) => target.column.clone(),
+            };
             let shown = egui::Modal::new(egui::Id::unique("edit value")).show(ui.ctx(), |ui| {
                 ui.set_width(560.0);
                 ui.heading(title);
@@ -1089,15 +1196,24 @@ impl Grid {
             }
             return;
         }
-        let row = spread.iter().find(|s| s.number == editing.seen.number);
-        if row.is_none() && !editing.focused {
-            // It was scrolled to just now, and is shown the next time.
+        let rect = match &editing.at {
+            At::Cell(seen, column) => {
+                let row = spread.iter().find(|s| s.number == seen.number);
+                let size = vec2(self.columns[*column].width.max(120.0), ROW);
+                row.map(|row| Rect::from_min_size(pos2(edges[*column], row.top), size))
+            }
+            At::Inner(target) => self.marks.find(target).map(|mark| {
+                let size = vec2(mark.rect.width().max(120.0), mark.rect.height());
+                Rect::from_min_size(mark.rect.min, size)
+            }),
+        };
+        if rect.is_none() && !editing.focused {
+            // A row was scrolled to just now, and is shown the next time.
+            editing.large = matches!(editing.at, At::Inner(_));
             ui.ctx().request_repaint();
             return;
         }
-        let y = row.map_or(f32::INFINITY, |row| row.top);
-        let size = vec2(self.columns[editing.column].width.max(120.0), ROW);
-        let rect = Rect::from_min_size(pos2(edges[editing.column], y), size);
+        let rect = rect.unwrap_or(Rect::NOTHING);
         if !body.intersects(rect) {
             // It was scrolled away.
             self.commit(setting.edits, encoding);
@@ -1129,6 +1245,19 @@ impl Grid {
                 return;
             }
             self.commit(setting.edits, encoding);
+            if let Some(inside) = self.inside.clone() {
+                let sideways = i32::from(tab) * if shift { -1 } else { 1 };
+                let direction = (sideways, i32::from(enter));
+                if direction != (0, 0) {
+                    let notice = self.notice.take();
+                    self.step(setting, &inside, direction, body, rows);
+                    self.notice = notice;
+                }
+                if tab {
+                    ui.memory_mut(|m| m.stop_text_input());
+                }
+                return;
+            }
             // Enter goes on to the next row, and Tab to the next column.
             let row = (self.selected.0 + u64::from(enter)).min(rows.saturating_sub(1));
             let (right, left) = (usize::from(tab && !shift), usize::from(tab && shift));

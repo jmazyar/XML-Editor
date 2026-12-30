@@ -18,6 +18,8 @@ path = "src/main.rs"
 
 [dependencies]
 memchr = "2.8"
+# The patterns of XSD schemas.
+regex = { version = "1.12", default-features = false, features = ["std", "perf-dfa", "perf-onepass", "unicode-gencat", "unicode-perl"] }
 # Pinned: new egui versions often change the API.
 eframe = "=0.38.1"
 # Checks the download of an update.

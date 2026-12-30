@@ -155,6 +155,12 @@ jobs:
                 import -window root before.png
                 xdotool windowfocus "$window"
                 sleep 1
+                if [[ -n "${CLICK:-}" ]]; then
+                  xdotool key ctrl+e
+                  sleep 2
+                  xdotool mousemove --window "$window" $CLICK click 1
+                  sleep 1
+                fi
                 xdotool key --delay 150 $KEYS
                 sleep 3
                 import -window root after.png
@@ -172,6 +178,9 @@ jobs:
           KEYS=ctrl+e picture table --light assets/tests/countries.xml
           picture closed --light assets/tests/countries.xml
           KEYS=ctrl+e picture dark --dark assets/tests/countries.xml
+          # A city inside of the first row is typed over.
+          CLICK='600 157' KEYS='W e l s' picture edit --light assets/tests/countries.xml
+          KEYS=ctrl+shift+f picture path --light assets/tests/countries.xml
           KEYS=F1 picture about --light assets/tests/countries.xml
           # The names must open, and be readable in the picture.
           cp assets/tests/orders.xml 'Größe Übersicht 订单 заказы.xml'
