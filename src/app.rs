@@ -211,6 +211,20 @@ pub struct App {
 
 impl App {
     pub fn new(ctx: &Context) -> Self {
+        // Less round than egui's own, most of all for the menus.
+        ctx.all_styles_mut(|style| {
+            let visuals = &mut style.visuals;
+            visuals.menu_corner_radius = egui::CornerRadius::same(4);
+            for widget in [
+                &mut visuals.widgets.noninteractive,
+                &mut visuals.widgets.inactive,
+                &mut visuals.widgets.hovered,
+                &mut visuals.widgets.active,
+                &mut visuals.widgets.open,
+            ] {
+                widget.corner_radius = egui::CornerRadius::same(2);
+            }
+        });
         // Drawn for small sizes, at twice the size it is shown in.
         let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/app_icon_small.png"))
             .expect("the icon is a PNG file");
