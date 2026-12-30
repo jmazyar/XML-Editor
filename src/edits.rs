@@ -355,12 +355,16 @@ impl Edits {
 
     /// Adds a row after an added one.
     pub fn copy_added(&mut self, key: &Key, number: usize, xml: Vec<u8>) {
-        self.change_added(key, |rows| rows.insert(number + 1, xml));
+        self.change_added(key, |rows| {
+            rows.insert((number + 1).min(rows.len()), xml);
+        });
     }
 
     pub fn remove_added(&mut self, key: &Key, number: usize) {
         self.change_added(key, |rows| {
-            rows.remove(number);
+            if number < rows.len() {
+                rows.remove(number);
+            }
         });
     }
 
@@ -375,8 +379,10 @@ impl Edits {
         let Some(Change::Added(added)) = self.changes.get(key) else {
             return Ok(());
         };
-        let Some(row) = parse(encoding, 0, &added.rows[number]).pop() else {
-            return Ok(());
+        // It may be gone after an undo.
+        let row = added.rows.get(number);
+        let Some(row) = row.and_then(|xml| parse(encoding, 0, xml).pop()) else {
+            return Err("This row is not there any more.");
         };
         let cell = row.cells.iter().find(|c| c.column == column);
         if text_of(cell).unwrap_or("") == text {

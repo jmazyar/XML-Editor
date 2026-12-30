@@ -438,6 +438,10 @@ struct Builder {
     top: HashMap<(Top, NameId), Place>,
     states: Vec<State>,
     built_in: HashMap<String, TypeId>,
+    /// The types without a name, by the address of their node. A group that is
+    /// used inside of itself, by such a type, would never end without this. The
+    /// nodes are kept, so that no address is used twice.
+    inline: HashMap<usize, (Arc<Node>, TypeId)>,
     /// The groups that are being read, to notice those inside of themselves.
     groups: Vec<NameId>,
     read: HashSet<(PathBuf, String)>,
@@ -467,6 +471,7 @@ pub(crate) fn load(path: &Path) -> io::Result<Schema> {
         top: HashMap::new(),
         states: vec![State::Done],
         built_in: HashMap::new(),
+        inline: HashMap::new(),
         groups: Vec::new(),
         read: HashSet::new(),
     };
@@ -1023,7 +1028,15 @@ impl Builder {
         let kind = if let Some(name) = node.get("type") {
             self.type_for(node, name)
         } else if let Some(inner) = inner {
-            self.new_type(State::Waiting(inner, source))
+            let at = Arc::as_ptr(&inner) as usize;
+            match self.inline.get(&at) {
+                Some((_, known)) => *known,
+                None => {
+                    let new = self.new_type(State::Waiting(Arc::clone(&inner), source));
+                    self.inline.insert(at, (inner, new));
+                    new
+                }
+            }
         } else if let Some(head) = node.get("substitutionGroup") {
             let head = head.split_whitespace().next().unwrap_or("");
             let (head, _) = self.name_of(node, head);

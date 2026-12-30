@@ -3,6 +3,7 @@
 
 use crate::rows::{Encoding, Place, Value, attributes_in, children, decode, element, name_in};
 use crate::scan::{Kind, Scanner, Token};
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::ControlFlow;
@@ -12,6 +13,8 @@ use std::sync::Arc;
 /// How much of an element is looked at for its conditions.
 const LOOK: usize = 256 * 1024;
 const PIECE: usize = 1024 * 1024;
+/// How many names of the elements in another one are remembered.
+const NAMES: usize = 1000;
 
 #[derive(Clone, Debug, PartialEq)]
 enum What {
@@ -56,6 +59,9 @@ pub struct Path {
     steps: Vec<Step>,
     /// The attribute at the end, as in `//order/@id`.
     attribute: Option<String>,
+    /// After `//` in the middle, as in `//order//@id`: also the attribute of the
+    /// element itself, not only of those inside of it.
+    own: bool,
 }
 
 struct Reader<'a> {
@@ -198,6 +204,7 @@ impl Path {
         let mut path = Self {
             steps: Vec::new(),
             attribute: None,
+            own: false,
         };
         loop {
             let deep = reader.take("//");
@@ -209,6 +216,7 @@ impl Path {
             if reader.take("@") {
                 if deep || path.steps.is_empty() {
                     // Of any element.
+                    path.own = !path.steps.is_empty();
                     path.steps.push(Step {
                         deep: true,
                         name: None,
@@ -289,8 +297,8 @@ struct Frame {
     next: Vec<usize>,
     /// How many children passed up to a test: the step, the test, the number.
     counts: Vec<(usize, usize, u64)>,
-    /// The name of the last child.
-    last: Vec<u8>,
+    /// The names of the children so far.
+    names: HashSet<Vec<u8>>,
 }
 
 impl Frame {
@@ -299,7 +307,7 @@ impl Frame {
             place,
             next,
             counts: Vec::new(),
-            last: Vec::new(),
+            names: HashSet::new(),
         }
     }
 
@@ -443,9 +451,10 @@ impl Search {
         let raw = name_in(tag);
         let name = decode(encoding, raw);
         let parent = self.frames.last_mut()?;
-        let again = parent.last == raw;
-        parent.last.clear();
-        parent.last.extend_from_slice(raw);
+        let again = parent.names.contains(raw);
+        if !again && parent.names.len() < NAMES {
+            parent.names.insert(raw.to_vec());
+        }
         let mut next: Vec<usize> = Vec::new();
         let mut matches = false;
         for n in 0..parent.next.len() {
@@ -467,6 +476,7 @@ impl Search {
                 continue;
             }
             if number + 1 < path.steps.len() {
+                matches |= path.own && number + 2 == path.steps.len();
                 if !next.contains(&(number + 1)) {
                     next.push(number + 1);
                 }
@@ -497,8 +507,8 @@ impl Search {
         found
     }
 
-    /// How to show the element at `offset`. `again` is whether the one before
-    /// it has the same name.
+    /// How to show the element at `offset`. `again` is whether one before it has
+    /// the same name.
     fn found(
         &self,
         offset: u64,
@@ -527,10 +537,9 @@ impl Search {
         });
         // One of several of the same name has a row of its own.
         let one_of_many = again
-            || row.and_then(|row| row.close).is_some_and(|close| {
-                let after = look[close as usize..].trim_ascii_start();
-                after.starts_with(b"<") && decode(self.encoding, name_in(after)) == name
-            });
+            || row
+                .and_then(|row| row.close)
+                .is_some_and(|close| has_sibling(&look[close as usize..], name_in(look)));
         if is_value
             && !one_of_many
             && tables.len() > 1
@@ -554,6 +563,28 @@ impl Search {
             },
         }
     }
+}
+
+/// Whether an element of this name follows before the one around it ends.
+fn has_sibling(after: &[u8], name: &[u8]) -> bool {
+    let (mut depth, mut found) = (0u64, false);
+    let _ = Scanner::new(0).feed(after, |token| {
+        match token.kind {
+            Kind::Open | Kind::Empty => {
+                found = depth == 0 && name_in(&after[token.start as usize..]) == name;
+                depth += u64::from(token.kind == Kind::Open);
+            }
+            Kind::Close if depth == 0 => return ControlFlow::Break(()),
+            Kind::Close => depth -= 1,
+            Kind::CData | Kind::Other => {}
+        }
+        if found {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    found
 }
 
 #[cfg(test)]
@@ -606,6 +637,8 @@ mod tests {
             ("//order[contains(city, 'ie')]", vec![SECOND]),
             ("//order[starts-with(@id,'1')]", vec!["<order id='10'/>"]),
             ("//order[items/@x]", vec![]),
+            ("//order//@id", vec![FIRST, SECOND, THIRD, "<order id='10'/>"]),
+            ("/shop/orders//@id", vec![FIRST, SECOND, THIRD]),
             ("//item", vec!["<item>", "<item>", "<items>"]),
             ("//item[.='C']", vec!["<items>"]),
             ("/shop/*/order[@id!='8']", vec![FIRST, THIRD]),
@@ -626,6 +659,19 @@ mod tests {
         assert_eq!(column("//@kind").as_deref(), Some("@s:kind"));
         assert_eq!(column("//order"), None);
         assert_eq!(column("//item").as_deref(), Some("#text"));
+    }
+
+    #[test]
+    fn one_of_several_has_its_own_row() {
+        let first = |xml: &str| {
+            let mut search = Search::new(Path::parse("//a").unwrap(), Encoding::Utf8);
+            let found = search.next_in(&mut xml.as_bytes(), &mut |_| true).unwrap();
+            let found = found.unwrap();
+            (found.tables.len(), found.column.unwrap())
+        };
+        let own = |tables: usize, column: &str| (tables, column.to_owned());
+        assert_eq!(first("<t><r><a>1</a><b><a/></b></r><r/></t>"), own(1, "a"));
+        assert_eq!(first("<t><r><a>1</a><b/><a>2</a></r></t>"), own(2, "#text"));
     }
 
     #[test]

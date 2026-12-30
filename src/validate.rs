@@ -713,6 +713,27 @@ mod tests {
     }
 
     #[test]
+    fn a_group_can_be_inside_of_itself() {
+        const NESTED: &str = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:group name="g"><xs:sequence><xs:element name="section" minOccurs="0"><xs:complexType>
+    <xs:group ref="g"/><xs:attribute name="id"/></xs:complexType></xs:element></xs:sequence></xs:group>
+  <xs:element name="book"><xs:complexType><xs:group ref="g"/></xs:complexType></xs:element>
+</xs:schema>"#;
+        let name = format!("xml-editor-schema-{}-nested.xsd", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, NESTED).unwrap();
+        let check = |xml: &str| {
+            let loaded = load(&path).unwrap();
+            let mut xml = xml.as_bytes();
+            let report = validate_from(&mut xml, Encoding::Utf8, loaded, &mut |_| true);
+            report.unwrap().problems.len()
+        };
+        assert_eq!(check("<book><section><section id='1'><section/></section></section></book>"), 0);
+        assert_eq!(check("<book><section><section><other/></section></section></book>"), 1);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
     fn stops_after_many_problems() {
         let many = report("many", &"<order id='1'/>".repeat(1000));
         assert_eq!((many.problems.len(), many.stopped), (MOST, true));
