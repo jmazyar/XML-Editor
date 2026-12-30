@@ -288,8 +288,7 @@ mod tests {
         let xml = b"<r><l>1</l><m a='\"'>x<!-- --> y</m><l/><n><![CDATA[a\n\\]]></n></r>";
         let mut out = String::new();
         value(&node_of(Encoding::Utf8, xml).unwrap(), true, &mut out);
-        let expect =
-            r#"{"l":["1",""],"m":{"@a":"\"","#text":"x y"},"n":"a\n\\"}"#;
+        let expect = r##"{"l":["1",""],"m":{"@a":"\"","#text":"x y"},"n":"a\n\\"}"##;
         assert_eq!(out, expect);
         let deep = "<a>".repeat(300);
         assert!(node_of(Encoding::Utf8, deep.as_bytes()).is_err());
