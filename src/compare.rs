@@ -579,26 +579,35 @@ impl Work {
         let (a, b) = to;
         let most = (a.offset - from.0.offset).min(b.offset - from.1.offset);
         let len = most.min(LONGEST as u64) as usize;
-        // With the byte that follows, which can decide where a line ends.
+        // With the bytes before and after, which can decide where a line ends.
+        // The start of a file counts as the end of a line.
         let read = |path: &Path, offset: u64| -> io::Result<Vec<u8>> {
             let mut file = File::open(path)?;
-            file.seek(SeekFrom::Start(offset - len as u64))?;
+            let from = offset - len as u64;
             let mut bytes = Vec::new();
-            file.take(len as u64 + 1).read_to_end(&mut bytes)?;
+            if from == 0 {
+                bytes.push(b'\n');
+            }
+            file.seek(SeekFrom::Start(from.saturating_sub(1)))?;
+            file.take(len as u64 + 2 - bytes.len() as u64)
+                .read_to_end(&mut bytes)?;
             Ok(bytes)
         };
         let (x, y) = (read(&self.paths[0], a.offset)?, read(&self.paths[1], b.offset)?);
-        if x.len() < len || y.len() < len {
+        let end = len + 1;
+        if x.len() < end || y.len() < end {
             return Ok(to);
         }
-        let pairs = x[..len].iter().rev().zip(y[..len].iter().rev());
+        let pairs = x[1..end].iter().rev().zip(y[1..end].iter().rev());
         let same = pairs.take_while(|(x, y)| x == y).count();
-        let Some(start) = (len - same + 1..len).find(|&at| ends_line(&x, at, self.split)) else {
+        // A line has to start there in both.
+        let starts = |at: usize| ends_line(&x, at, self.split) && ends_line(&y, at, self.split);
+        let Some(start) = (end - same..end).find(|&at| starts(at)) else {
             return Ok(to);
         };
-        let lines = line_ends(&x[start..], len - start, self.split);
+        let lines = line_ends(&x[start..], end - start, self.split);
         let back = |place: Place| Place {
-            offset: place.offset - (len - start) as u64,
+            offset: place.offset - (end - start) as u64,
             line: place.line - lines,
         };
         Ok((back(a), back(b)))

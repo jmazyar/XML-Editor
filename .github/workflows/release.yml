@@ -70,7 +70,7 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Plan the run
         id: plan
         shell: bash
@@ -170,23 +170,31 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      # What went wrong is also shown on the page of the run, without the log.
       - name: Tests
-        run: cargo test
+        shell: bash
+        run: |
+          cargo test --no-fail-fast 2>&1 | tee test.log || {
+            grep -aE -A 14 '^error|panicked at|^failures:' test.log | head -c 3500 \
+              | perl -0pe 's/%/%25/g; s/\r//g; s/\n/%0A/g; s/^/::error title=Tests::/; s/$/\n/'
+            exit 1
+          }
       - name: Clippy
+        if: ${{ !cancelled() }}
         run: cargo clippy --all-targets
       # A note only: the formatted files are attached to the run.
       - name: Formatting
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !cancelled()
         run: |
           cargo fmt --check >/dev/null || echo '::notice::Some files are not formatted. The formatted ones, and Cargo.lock, are attached to this run.'
           cargo fmt
       - uses: actions/upload-artifact@v4
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !cancelled()
         with:
           name: formatted-source
           path: |
@@ -202,7 +210,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y xvfb mesa-vulkan-drivers libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 imagemagick
@@ -234,7 +242,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --example bigfile
@@ -268,7 +276,8 @@ jobs:
             rm edited.xml
             forget
             target/release/examples/bigfile save big.xml saved.xml
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY" result.md
+          perl -0pe 's/%/%25/g; s/\n/%0A/g; s/^/::notice title=Large files::/; s/$/\n/' result.md
 
   build:
     needs: plan
@@ -279,7 +288,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       # The tag sets the version the app reports. Without a tag it stays 0.0.0, which the
       # app shows as a development build.
       - name: Set version from the tag
@@ -386,7 +395,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
