@@ -28,7 +28,7 @@ on:
         type: boolean
         default: false
       big-file:
-        description: Large-file test, in GB (0 for none). Made smaller if the disk of the runner has no room for two such files.
+        description: Large-file test, in GB (0 for none). Made smaller if the disk of the runner has no room for three such files.
         type: string
         default: '0'
       windows-x64:
@@ -239,7 +239,7 @@ jobs:
           name: pictures
           path: pictures
 
-  # Opens and compares files that are larger than the memory of the runner.
+  # Opens, compares and changes files that are larger than the memory of the runner.
   big-file:
     needs: plan
     if: inputs.big-file != '0'
@@ -256,9 +256,9 @@ jobs:
         run: |
           # Tools of the runner that this does not need.
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-          room=$(( ($(df --output=avail -B 1000000000 . | tail -n 1) - 4) / 2 ))
+          room=$(( ($(df --output=avail -B 1000000000 . | tail -n 1) - 4) / 3 ))
           size=$(( WANTED < room ? WANTED : room ))
-          (( size == WANTED )) || echo "::warning::There is room for two files of $size GB only."
+          (( size == WANTED )) || echo "::warning::There is room for three files of $size GB only."
           target/release/examples/bigfile make big.xml "$size"
           target/release/examples/bigfile edit big.xml edited.xml
       - name: Open and compare
@@ -280,6 +280,11 @@ jobs:
             rm edited.xml
             forget
             target/release/examples/bigfile save big.xml saved.xml
+            echo
+            echo '### Working on all rows of a large file'
+            rm saved.xml
+            forget
+            target/release/examples/bigfile tools big.xml changed.xml
           } | tee -a "$GITHUB_STEP_SUMMARY" result.md
           perl -0pe 's/%/%25/g; s/\n/%0A/g; s/^/::notice title=Large files::/; s/$/\n/' result.md
 

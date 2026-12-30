@@ -130,7 +130,7 @@ fn patch(
     }
 }
 
-fn escape(text: &str, attribute: bool) -> String {
+pub(crate) fn escape(text: &str, attribute: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -475,6 +475,28 @@ impl Clone for Edits {
             ..Self::default()
         }
     }
+}
+
+/// A row of its own, from `xml`, with a value in a column. `row` is what
+/// [`parse`] read from `xml`.
+pub(crate) fn with_value(
+    encoding: Encoding,
+    xml: &[u8],
+    row: &Row,
+    column: &str,
+    text: &str,
+) -> Result<Vec<u8>, Refused> {
+    let cell = row.cells.iter().find(|c| c.column == column);
+    let is_element = !column.contains('@') && column != "#text";
+    let (range, bytes) = if cell.is_none() && is_element && row.content_end.is_none() {
+        // `<row/>` gets a content, and a closing tag.
+        let markup = format!("><{column}>{}</{column}></{}>", escape(text, false), row.name);
+        (xml.len() - 2..xml.len(), encode(encoding, &markup))
+    } else {
+        let patch = patch(encoding, row, cell, column, text)?;
+        (patch.key.at as usize..patch.end as usize, patch.bytes)
+    };
+    Ok([&xml[..range.start], &bytes, &xml[range.end..]].concat())
 }
 
 /// An empty row, with the name of `like`.

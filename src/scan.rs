@@ -77,6 +77,19 @@ impl Scanner {
         }
     }
 
+    /// Everything before this position was reported already, or is text.
+    pub fn pending(&self) -> u64 {
+        match self.state {
+            State::Text => self.pos,
+            _ => self.start,
+        }
+    }
+
+    /// Whether the last piece ended inside of markup.
+    pub fn in_markup(&self) -> bool {
+        !matches!(self.state, State::Text)
+    }
+
     /// Reports every token that ends in `data`. Stops early when `sink` breaks.
     pub fn feed(
         &mut self,

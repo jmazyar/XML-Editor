@@ -5,13 +5,21 @@ use crate::chrome;
 use crate::compare_view::CompareView;
 use crate::grid::{Command, Grid, Setting};
 use crate::scroll::grouped;
+use crate::tools_view::{Answer, Form, Kind, Wanted};
 use eframe::egui;
 use egui::{Context, Frame, Id, Key, KeyboardShortcut, Modifiers, Panel, ThemePreference, Ui};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use xml_core::check::{Problem, check};
+use xml_core::convert::to_utf8;
 use xml_core::edits::Edits;
-use xml_core::rows::{Encoding, Place, Table, start_of};
+use xml_core::find::{Hit, find};
+use xml_core::rows::{Encoding, Place, Table, is_utf16, start_of};
 use xml_core::save::{Saving, Stamp};
+use xml_core::task::Task;
+use xml_core::tools::{Source, Tool};
 
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
@@ -26,6 +34,9 @@ const INSERT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::
 const DUPLICATE: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::D);
 const DELETE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Delete);
+const FIND: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
+const FIND_NEXT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F3);
+const REPLACE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::H);
 const GO_TO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::G);
 const COMPARE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
 const RELOAD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F5);
@@ -36,6 +47,7 @@ struct Level {
     place: Place,
     table: Option<Table>,
     grid: Grid,
+    search: Option<Task<Option<Hit>>>,
 }
 
 impl Level {
@@ -44,6 +56,7 @@ impl Level {
             place,
             table: None,
             grid: Grid::default(),
+            search: None,
         }
     }
 }
@@ -87,6 +100,7 @@ impl Document {
     /// Closes the file, and reads it again when its tables are shown.
     fn read_again(&mut self) {
         for level in &mut self.levels {
+            level.search = None;
             if level.table.take().is_some() {
                 level.grid.keep_place();
             }
@@ -136,8 +150,17 @@ enum Leave {
     ShowIn(PathBuf, u64),
 }
 
+/// What a file is written for.
+enum Purpose {
+    Save,
+    /// With the number that the tool counts.
+    Tool(Kind, Arc<AtomicU64>),
+    Convert,
+}
+
 /// A file that is being written.
 struct Job {
+    purpose: Purpose,
     saving: Saving,
     target: PathBuf,
     then: Option<Leave>,
@@ -150,6 +173,9 @@ enum Dialog {
     /// With the text typed so far.
     GoTo(String),
     About,
+    Tool(Form),
+    /// What checking a file found.
+    Checked(Option<Problem>),
 }
 
 pub struct App {
@@ -163,6 +189,12 @@ pub struct App {
     /// What the task bar shows.
     title: String,
     job: Option<Job>,
+    /// The file is being looked through for mistakes.
+    checking: Option<Task<Option<Problem>>>,
+    /// What was looked for last.
+    wanted: Option<Wanted>,
+    /// A file that has to be converted before it can be opened.
+    utf16: Option<PathBuf>,
     /// Keep the old file when saving.
     backup: bool,
     /// The window may close.
@@ -186,6 +218,9 @@ impl App {
             theme: ThemePreference::System,
             title: String::new(),
             job: None,
+            checking: None,
+            wanted: None,
+            utf16: None,
             backup: false,
             leaving: false,
         }
@@ -196,6 +231,8 @@ impl App {
         self.error = None;
         // First, so that work on the last file ends.
         self.document = None;
+        self.checking = None;
+        self.utf16 = is_utf16(path).then(|| path.to_owned());
         match Document::open(path) {
             Ok(document) => self.document = Some(document),
             Err(error) => self.error = Some(format!("{}: {error}", path.display())),
@@ -296,6 +333,7 @@ impl App {
         match Saving::start(&document.path, document.stamp, edits, &target) {
             Ok(saving) => {
                 self.job = Some(Job {
+                    purpose: Purpose::Save,
                     saving,
                     target,
                     then,
@@ -343,6 +381,11 @@ impl App {
         let Some(job) = self.job.take() else {
             return;
         };
+        if !matches!(job.purpose, Purpose::Save) {
+            self.tool_done(ctx, job);
+            ctx.request_repaint();
+            return;
+        }
         let Some(document) = &mut self.document else {
             return;
         };
@@ -357,6 +400,184 @@ impl App {
             Err(error) => self.dialog = Some(Dialog::Error(not_saved(&job.target, &error))),
         }
         ctx.request_repaint();
+    }
+
+    /// Puts the file that a tool wrote in its place, and goes on with it.
+    fn tool_done(&mut self, ctx: &Context, job: Job) {
+        let real = |path: &Path| path.canonicalize().ok();
+        // The open file itself may be replaced.
+        let own = self
+            .document
+            .as_mut()
+            .filter(|d| real(&d.path).is_some_and(|path| Some(path) == real(&job.target)));
+        let is_own = own.is_some();
+        if let Some(document) = own {
+            document.read_again();
+        }
+        if let Err(error) = job.saving.finish(self.backup) {
+            self.dialog = Some(Dialog::Error(not_saved(&job.target, &error)));
+            return;
+        }
+        let (opens, notice) = match &job.purpose {
+            Purpose::Tool(kind, count) => {
+                let count = grouped(count.load(Ordering::Relaxed));
+                (kind.opens(), kind.result(&count))
+            }
+            Purpose::Save | Purpose::Convert => (true, String::new()),
+        };
+        if is_own {
+            self.open(&job.target);
+        } else if opens {
+            self.leave(ctx, Leave::Open(job.target));
+        }
+        if let Some(document) = &mut self.document
+            && !notice.is_empty()
+        {
+            document.levels[document.current].grid.notice = Some(notice);
+        }
+    }
+
+    /// Asks for the name of a new file beside `path`.
+    fn new_file(path: &Path, mark: &str, ending: Option<&str>) -> Option<PathBuf> {
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let old = path.extension().map(|e| e.to_string_lossy().into_owned());
+        let ending = ending.map(str::to_owned).or(old).unwrap_or("xml".into());
+        let mut dialog = rfd::FileDialog::new().set_file_name(format!("{stem}{mark}.{ending}"));
+        if let Some(folder) = path.parent() {
+            dialog = dialog.set_directory(folder);
+        }
+        dialog.save_file()
+    }
+
+    fn ask_tool(&mut self, kind: Kind) {
+        if let Some(document) = &mut self.document {
+            document.commit();
+            let column = document.levels[document.current].grid.selected_column();
+            let form = Form::new(kind, column, self.wanted.as_ref());
+            self.dialog = Some(Dialog::Tool(form));
+        }
+    }
+
+    fn run_tool(&mut self, kind: Kind, tool: Tool) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let (mark, ending) = match kind {
+            Kind::Csv => ("", Some("csv")),
+            Kind::Json => ("", Some("json")),
+            Kind::Split => ("-1", None),
+            _ => ("-new", None),
+        };
+        let Some(target) = Self::new_file(&document.path, mark, ending) else {
+            return;
+        };
+        let source = Source {
+            path: document.path.clone(),
+            stamp: document.stamp,
+            edits: document.edits.clone(),
+            table: document.levels[document.current].place.offset,
+            encoding: document.encoding,
+        };
+        match source.start(tool, &target) {
+            Ok((saving, count)) => {
+                self.job = Some(Job {
+                    purpose: Purpose::Tool(kind, count),
+                    saving,
+                    target,
+                    then: None,
+                });
+            }
+            Err(error) => self.dialog = Some(Dialog::Error(not_saved(&target, &error))),
+        }
+    }
+
+    fn convert(&mut self, path: &Path) {
+        let Some(target) = Self::new_file(path, "-utf8", None) else {
+            return;
+        };
+        match to_utf8(path, &target) {
+            Ok(saving) => {
+                self.job = Some(Job {
+                    purpose: Purpose::Convert,
+                    saving,
+                    target,
+                    then: None,
+                });
+            }
+            Err(error) => self.dialog = Some(Dialog::Error(not_saved(&target, &error))),
+        }
+    }
+
+    /// Looks for the next match, from the selected row on, or after it.
+    fn search(&mut self, skip: bool) {
+        let (Some(document), Some(wanted)) = (&mut self.document, &self.wanted) else {
+            return;
+        };
+        document.commit();
+        let (path, encoding) = (document.path.clone(), document.encoding);
+        let level = &mut document.levels[document.current];
+        let row = level.grid.selected_in_file();
+        let seen = level.table.as_mut().and_then(|t| t.row(row));
+        let from = (seen.map(|(rows, at)| rows[at].offset), skip);
+        let (table, matcher) = (level.place.offset, wanted.matcher());
+        let size = document.stamp.len.saturating_sub(table);
+        let task = Task::start(size, move |progress| {
+            find(&path, encoding, table, from, &matcher, progress)
+        });
+        match task {
+            Ok(task) => level.search = Some(task),
+            Err(error) => level.grid.notice = Some(error.to_string()),
+        }
+    }
+
+    fn start_check(&mut self) {
+        let Some(document) = &mut self.document else {
+            return;
+        };
+        document.commit();
+        let (path, encoding) = (document.path.clone(), document.encoding);
+        let task = Task::start(document.stamp.len, move |progress| {
+            check(&path, encoding, progress)
+        });
+        match task {
+            Ok(task) => self.checking = Some(task),
+            Err(error) => {
+                document.levels[document.current].grid.notice = Some(error.to_string());
+            }
+        }
+    }
+
+    /// Shows how far checking is, and what it found.
+    fn checking(&mut self, ctx: &Context) {
+        let Some(task) = &self.checking else {
+            return;
+        };
+        if let Some(result) = task.take() {
+            self.checking = None;
+            match result {
+                Ok(found) => self.dialog = Some(Dialog::Checked(found)),
+                Err(error) => {
+                    if let Some(document) = &mut self.document {
+                        let grid = &mut document.levels[document.current].grid;
+                        grid.notice = Some(error.to_string());
+                    }
+                }
+            }
+            ctx.request_repaint();
+            return;
+        }
+        let shown = egui::Modal::new(Id::unique("checking")).show(ctx, |ui| {
+            ui.set_width(300.0);
+            ui.heading("Checking the XML…");
+            ui.add_space(6.0);
+            ui.add(egui::ProgressBar::new(task.progress()).show_percentage());
+            ui.add_space(6.0);
+            ui.button("Stop").clicked()
+        });
+        if shown.inner {
+            self.checking = None;
+        }
+        ctx.request_repaint_after(Duration::from_millis(50));
     }
 
     fn undo(&mut self, redo: bool) {
@@ -424,6 +645,19 @@ impl App {
             }
             if pressed(&INSERT) {
                 self.command(Command::InsertRow);
+            }
+            if pressed(&FIND) {
+                self.ask_tool(Kind::Find);
+            }
+            if pressed(&REPLACE) {
+                self.ask_tool(Kind::Replace);
+            }
+            if pressed(&FIND_NEXT) {
+                if self.wanted.is_some() {
+                    self.search(true);
+                } else {
+                    self.ask_tool(Kind::Find);
+                }
             }
             if pressed(&GO_TO) {
                 self.dialog = Some(Dialog::GoTo(String::new()));
@@ -538,6 +772,16 @@ impl App {
                     self.command(Command::EditLarge);
                     ui.close();
                 }
+                ui.separator();
+                if item(ui, has_table, "Find…", &FIND) {
+                    self.ask_tool(Kind::Find);
+                }
+                if item(ui, has_table && self.wanted.is_some(), "Find next", &FIND_NEXT) {
+                    self.search(true);
+                }
+                if item(ui, has_table, "Replace…", &REPLACE) {
+                    self.ask_tool(Kind::Replace);
+                }
             });
             ui.menu_button("View", |ui| {
                 if ui
@@ -579,6 +823,29 @@ impl App {
                 if item(ui, true, "Compare files…", &COMPARE) {
                     self.show_compare();
                 }
+                let plain = |ui: &mut Ui, text: String| {
+                    let clicked = ui.add_enabled(has_table, egui::Button::new(text)).clicked();
+                    if clicked {
+                        ui.close();
+                    }
+                    clicked
+                };
+                if plain(ui, "Check the XML".to_owned()) {
+                    self.start_check();
+                }
+                for group in [
+                    &[Kind::Sort, Kind::Filter, Kind::Unique][..],
+                    &[Kind::Fill, Kind::Rename, Kind::Remove],
+                    &[Kind::Split, Kind::Join],
+                    &[Kind::Csv, Kind::Json],
+                ] {
+                    ui.separator();
+                    for &kind in group {
+                        if plain(ui, format!("{}…", kind.title())) {
+                            self.ask_tool(kind);
+                        }
+                    }
+                }
             });
             ui.menu_button("Help", |ui| {
                 if ui.button("About").clicked() {
@@ -613,11 +880,19 @@ impl App {
 
     fn table(&mut self, ui: &mut Ui, keys: bool) {
         let Some(document) = &mut self.document else {
+            let mut convert = None;
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.35);
                 if let Some(error) = &self.error {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                     ui.add_space(8.0);
+                }
+                if let Some(path) = &self.utf16 {
+                    ui.label("The file is in UTF-16. A copy in UTF-8 can be opened.");
+                    if ui.button("Make a UTF-8 copy…").clicked() {
+                        convert = Some(path.clone());
+                    }
+                    ui.add_space(16.0);
                 }
                 ui.heading("Open an XML file of any size");
                 ui.weak("Drop a file here, or two files to compare them.");
@@ -627,6 +902,9 @@ impl App {
                     self.choose_file(&ctx);
                 }
             });
+            if let Some(path) = convert {
+                self.convert(&path);
+            }
             return;
         };
 
@@ -664,6 +942,36 @@ impl App {
         let Some(table) = &mut level.table else {
             return;
         };
+        if let Some(search) = &level.search {
+            let result = search.take();
+            if result.is_none() {
+                let stop = Panel::bottom("search").show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Searching…");
+                        let bar = egui::ProgressBar::new(search.progress()).desired_width(160.0);
+                        ui.add(bar);
+                        ui.button("Stop").clicked()
+                    })
+                    .inner
+                });
+                ui.ctx().request_repaint_after(Duration::from_millis(50));
+                if stop.inner {
+                    level.search = None;
+                }
+            } else {
+                level.search = None;
+            }
+            level.grid.notice = match result {
+                None => level.grid.notice.take(),
+                Some(Ok(Some(hit))) => {
+                    level.grid.find = Some(hit.row);
+                    level.grid.find_column = Some(hit.column);
+                    None
+                }
+                Some(Ok(None)) => Some("Nothing was found.".to_owned()),
+                Some(Err(error)) => Some(error.to_string()),
+            };
+        }
         let (size, path) = (document.stamp.len, &document.path);
         let notice = level.grid.notice.as_deref();
         Panel::bottom("status").show(ui, |ui| {
@@ -686,6 +994,12 @@ impl App {
 
     fn dialogs(&mut self, ctx: &Context) {
         let mut then = None;
+        let mut answer = None;
+        let mut show = None;
+        let columns = match (&self.dialog, &self.document) {
+            (Some(Dialog::Tool(_)), Some(d)) => d.levels[d.current].grid.column_names(),
+            _ => Vec::new(),
+        };
         let close = match &mut self.dialog {
             None => return,
             Some(Dialog::Unsaved(leave)) => {
@@ -747,6 +1061,43 @@ impl App {
                 }
                 shown.inner || shown.should_close()
             }
+            Some(Dialog::Tool(form)) => match form.show(ctx, &columns) {
+                Answer::None => false,
+                given => {
+                    answer = Some((form.kind, given));
+                    true
+                }
+            },
+            Some(Dialog::Checked(found)) => {
+                let shown = egui::Modal::new(Id::unique("checked")).show(ctx, |ui| {
+                    ui.set_width(380.0);
+                    let Some(problem) = found else {
+                        ui.heading("No mistakes were found");
+                        ui.add_space(6.0);
+                        ui.label("The tags, attributes and references of the saved file are right.");
+                        ui.add_space(8.0);
+                        return ui.button("OK").clicked();
+                    };
+                    ui.heading("The XML has a mistake");
+                    ui.add_space(6.0);
+                    ui.label(problem.text.as_str());
+                    let byte = grouped(problem.offset);
+                    ui.weak(match problem.line {
+                        0 => format!("At byte {byte}"),
+                        line => format!("In line {}, at byte {byte}", grouped(line)),
+                    });
+                    ui.weak("There may be more after it.");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Show in the table").clicked() {
+                            show = Some(problem.offset);
+                        }
+                        ui.button("OK").clicked()
+                    })
+                    .inner
+                });
+                shown.inner || shown.should_close() || show.is_some()
+            }
             Some(Dialog::About) => {
                 let shown = egui::Modal::new(Id::unique("about")).show(ctx, |ui| {
                     ui.set_width(320.0);
@@ -767,6 +1118,17 @@ impl App {
         };
         if close {
             self.dialog = None;
+        }
+        if let Some(offset) = show {
+            self.show_position(offset);
+        }
+        match answer {
+            Some((_, Answer::Find(wanted))) => {
+                self.wanted = Some(wanted);
+                self.search(false);
+            }
+            Some((kind, Answer::Run(tool))) => self.run_tool(kind, tool),
+            _ => {}
         }
         match then {
             Some((true, leave)) => self.save(None, Some(leave)),
@@ -821,7 +1183,7 @@ fn status(ui: &mut Ui, table: &Table, notice: Option<&str>, size: u64, path: &Pa
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let busy = self.job.is_some();
+        let busy = self.job.is_some() || self.checking.is_some();
         if ctx.input(|i| i.viewport().close_requested()) && !self.leaving {
             let unsaved = self.document.as_ref().is_some_and(Document::unsaved);
             if busy || unsaved || self.compare.unsaved() {
@@ -857,6 +1219,7 @@ impl eframe::App for App {
         self.after_compare(&ctx);
         self.dialogs(&ctx);
         self.saving(&ctx);
+        self.checking(&ctx);
         chrome::edges(&ctx);
     }
 }

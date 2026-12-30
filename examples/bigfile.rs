@@ -5,15 +5,20 @@
 //! `cargo run --release --example bigfile -- edit big.xml other.xml`
 //! `cargo run --release --example bigfile -- compare big.xml other.xml`
 //! `cargo run --release --example bigfile -- save big.xml other.xml`
+//! `cargo run --release --example bigfile -- tools big.xml other.xml`
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+use xml_core::check::check;
 use xml_core::compare::{Comparison, Options};
 use xml_core::edits::Edits;
+use xml_core::find::{Matcher, find};
 use xml_core::rows::{Table, Value, start_of};
 use xml_core::save::{Saving, Stamp};
+use xml_core::tools::{Source, Tool};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -24,8 +29,9 @@ fn main() -> Result {
         ["measure", path] => measure(Path::new(path)),
         ["edit", from, to] => edit(from, to),
         ["save", from, to] => save(Path::new(from), Path::new(to)),
+        ["tools", from, to] => tools(Path::new(from), Path::new(to)),
         ["compare", left, right] => compare(Path::new(left), Path::new(right)),
-        _ => Err("use: bigfile make | measure | edit | compare | save, see the source".into()),
+        _ => Err("use: bigfile make | measure | edit | compare | save | tools, see the source".into()),
     }
 }
 
@@ -239,6 +245,83 @@ fn save(from: &Path, to: &Path) -> Result {
         took.as_secs_f64(),
         stamp.len as f64 / 1e6 / took.as_secs_f64()
     );
+    memory()
+}
+
+/// Checks the file, looks for a text that it lacks, and writes it with a text
+/// replaced and in the opposite order. Needs room for two more such files.
+fn tools(from: &Path, to: &Path) -> Result {
+    let start = start_of(from)?;
+    let place = start.path.last().ok_or("no table")?;
+    let stamp = Stamp::of(from)?;
+    println!("| Measure | Result |\n| --- | --- |");
+    let report = |what: &str, began: Instant| {
+        let took = began.elapsed().as_secs_f64();
+        let speed = stamp.len as f64 / 1e6 / took;
+        println!("| {what} | {took:.1} s ({speed:.0} MB/s) |");
+    };
+
+    let began = Instant::now();
+    if let Some(problem) = check(from, start.encoding, &mut |_| true)? {
+        return Err(format!("a mistake was found: {problem:?}").into());
+    }
+    report("Checked", began);
+
+    let began = Instant::now();
+    let matcher = Matcher::new("not in this file", false, false);
+    let hit = find(from, start.encoding, place.offset, (None, false), &matcher, &mut |_| true)?;
+    if hit.is_some() {
+        return Err(format!("found what is not there: {hit:?}").into());
+    }
+    report("Searched", began);
+
+    let run = |tool: Tool| -> Result<u64> {
+        let source = Source {
+            path: from.to_owned(),
+            stamp,
+            edits: Edits::default(),
+            table: place.offset,
+            encoding: start.encoding,
+        };
+        let (saving, count) = source.start(tool, to)?;
+        saving.finish(false)?;
+        Ok(count.load(Ordering::Relaxed))
+    };
+    let first = |column: &str| -> Result<Value> {
+        let mut table = Table::open(to, place.offset, start.encoding)?;
+        while table.index.rows() == 0 && !table.index.done() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (rows, at) = table.row(0).ok_or("no first row")?;
+        let cell = rows[at].cells.iter().find(|c| c.column == column);
+        Ok(cell.ok_or("the column is missing")?.value.clone())
+    };
+
+    let began = Instant::now();
+    let rows = run(Tool::Replace {
+        find: Matcher::new("customer ", false, false),
+        with: "Client ".into(),
+        column: Some("name".into()),
+    })?;
+    if first("name")? != Value::Text("Client 0".into()) {
+        return Err("the text was not replaced".into());
+    }
+    report("Replaced a text in every row", began);
+    std::fs::remove_file(to)?;
+
+    let began = Instant::now();
+    let sorted = run(Tool::Sort {
+        column: "@id".into(),
+        descending: true,
+    })?;
+    if sorted != rows || first("@id")? != Value::Text((rows - 1).to_string()) {
+        return Err("the rows were not sorted".into());
+    }
+    if std::fs::metadata(to)?.len() != stamp.len {
+        return Err("the sorted file has another size".into());
+    }
+    report("Sorted all rows", began);
+    std::fs::remove_file(to)?;
     memory()
 }
 

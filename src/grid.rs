@@ -139,6 +139,8 @@ pub struct Grid {
     kept: Option<(f64, u64)>,
     /// A position of the file to go to, once the table is read that far.
     pub find: Option<u64>,
+    /// The column to select there.
+    pub find_column: Option<String>,
 }
 
 impl Default for Grid {
@@ -159,6 +161,7 @@ impl Default for Grid {
             notice: None,
             kept: None,
             find: None,
+            find_column: None,
         }
     }
 }
@@ -209,7 +212,7 @@ impl Grid {
     ) {
         let name = &self.columns[column].name;
         let result = if column == 0 {
-            Err("The name of an element can't be edited yet.")
+            Err("To rename all rows, use Tools → Rename.")
         } else if seen.deleted(edits) {
             Err("This row is deleted. Bring it back to edit it.")
         } else {
@@ -229,7 +232,7 @@ impl Grid {
     fn edit(&mut self, edits: &Edits, seen: &Seen, column: usize, typed: Option<String>, large: bool) {
         let name = &self.columns[column].name;
         let refused = if column == 0 {
-            Some("The name of an element can't be edited yet.")
+            Some("To rename all rows, use Tools → Rename.")
         } else if seen.deleted(edits) {
             Some("This row is deleted. Bring it back to edit it.")
         } else {
@@ -318,6 +321,38 @@ impl Grid {
                     .collect(),
             })
             .collect();
+    }
+
+    /// The columns that were seen so far, without that of the element.
+    pub fn column_names(&self) -> Vec<String> {
+        self.columns[1..].iter().map(|c| c.name.clone()).collect()
+    }
+
+    pub fn selected_column(&self) -> Option<String> {
+        let column = self.columns.get(self.selected.1);
+        column.filter(|_| self.selected.1 > 0).map(|c| c.name.clone())
+    }
+
+    /// The number that a row of the file has on screen.
+    fn on_screen(&self, row: u64) -> u64 {
+        let before = self.added.iter().filter(|a| a.after < row);
+        row + before.map(|a| a.rows.len() as u64).sum::<u64>()
+    }
+
+    /// The selected row of the file, or the one before if it was added.
+    pub fn selected_in_file(&self) -> u64 {
+        let mut before = 0;
+        for added in &self.added {
+            let first = added.after + 1 + before;
+            if self.selected.0 < first {
+                break;
+            }
+            if self.selected.0 - first < added.rows.len() as u64 {
+                return added.after;
+            }
+            before += added.rows.len() as u64;
+        }
+        self.selected.0 - before
     }
 
     /// The row with a number on screen.
@@ -419,6 +454,7 @@ impl Grid {
         if let Some(offset) = self.find {
             if let Some(row) = setting.table.row_at(offset) {
                 self.find = None;
+                let row = self.on_screen(row);
                 self.selected.0 = row;
                 self.scroll.top = row as f64 - 5.0;
             } else if setting.table.index.done() {
@@ -445,6 +481,13 @@ impl Grid {
             .filter_map(|n| self.seen(setting.table, n))
             .collect();
         self.learn(&seen);
+        if self.find.is_none()
+            && let Some(name) = self.find_column.take()
+            && let Some(&column) = self.by_name.get(&name)
+        {
+            self.selected.1 = column;
+            self.show_column(column, body.width());
+        }
 
         let width: f32 = self.columns.iter().map(|c| c.width).sum();
         self.left = self.left.min(width - body.width()).max(0.0);

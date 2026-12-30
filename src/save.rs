@@ -58,7 +58,7 @@ pub struct Saving {
 }
 
 /// Removes the file when dropped, unless it was moved to its place.
-struct Temporary(PathBuf);
+pub(crate) struct Temporary(pub PathBuf);
 
 impl Drop for Temporary {
     fn drop(&mut self) {
@@ -66,7 +66,7 @@ impl Drop for Temporary {
     }
 }
 
-fn beside(target: &Path, ending: &str) -> PathBuf {
+pub(crate) fn beside(target: &Path, ending: &str) -> PathBuf {
     let mut name = target.file_name().unwrap_or_default().to_owned();
     name.push(ending);
     target.with_file_name(name)

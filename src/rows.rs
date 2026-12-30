@@ -93,6 +93,13 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+/// Whether a file is in UTF-16, which has to be converted before it is opened.
+pub fn is_utf16(path: &Path) -> bool {
+    let mut head = Vec::new();
+    let read = File::open(path).and_then(|file| file.take(4).read_to_end(&mut head));
+    read.is_ok() && crate::convert::utf16_order(&head).is_some()
+}
+
 /// Reads the start of a file.
 pub fn start_of(path: &Path) -> io::Result<Start> {
     let mut bytes = Vec::new();
@@ -101,7 +108,7 @@ pub fn start_of(path: &Path) -> io::Result<Start> {
         bytes.get(..2),
         Some([0xFE, 0xFF] | [0xFF, 0xFE] | [0, b'<'] | [b'<', 0])
     ) {
-        return Err(invalid("UTF-16 and UTF-32 files are not supported yet."));
+        return Err(invalid("UTF-16 and UTF-32 files can't be opened as they are."));
     }
     let encoding = encoding_of(&bytes)?;
     let path = main_table(&bytes)
@@ -551,7 +558,7 @@ impl Parser<'_> {
 }
 
 /// `range` without the space at both ends.
-fn trimmed(bytes: &[u8], range: Range<usize>) -> Range<usize> {
+pub(crate) fn trimmed(bytes: &[u8], range: Range<usize>) -> Range<usize> {
     let text = bytes[range.clone()].trim_ascii_start();
     if text.is_empty() {
         return range.start..range.start;
@@ -561,7 +568,7 @@ fn trimmed(bytes: &[u8], range: Range<usize>) -> Range<usize> {
 }
 
 /// The name in a tag that starts at the start of `tag`.
-fn name_in(tag: &[u8]) -> &[u8] {
+pub(crate) fn name_in(tag: &[u8]) -> &[u8] {
     let name = tag.get(1..).unwrap_or_default();
     let end = name
         .iter()
@@ -569,14 +576,16 @@ fn name_in(tag: &[u8]) -> &[u8] {
     &name[..end.unwrap_or(name.len())]
 }
 
-struct Attribute {
-    name: String,
-    value: String,
+pub(crate) struct Attribute {
+    pub name: String,
+    pub value: String,
     /// Where the value is in the tag, without its quotation marks.
-    range: Range<usize>,
+    pub range: Range<usize>,
+    /// Where its name is in the tag.
+    pub named: Range<usize>,
 }
 
-fn attributes_in(encoding: Encoding, tag: &[u8]) -> Vec<Attribute> {
+pub(crate) fn attributes_in(encoding: Encoding, tag: &[u8]) -> Vec<Attribute> {
     let mut at = 1 + name_in(tag).len();
     let mut out = Vec::new();
     while let Some(equals) = memchr::memchr(b'=', &tag[at..]).map(|n| at + n) {
@@ -591,13 +600,14 @@ fn attributes_in(encoding: Encoding, tag: &[u8]) -> Vec<Attribute> {
             name: decode(encoding, tag[at..equals].trim_ascii()),
             value: unescape(&decode(encoding, &tag[start..end])),
             range: start..end,
+            named: trimmed(tag, at..equals),
         });
         at = end + 1;
     }
     out
 }
 
-fn decode(encoding: Encoding, bytes: &[u8]) -> String {
+pub(crate) fn decode(encoding: Encoding, bytes: &[u8]) -> String {
     match encoding {
         Encoding::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
         Encoding::Windows1252 => bytes.iter().map(|&b| windows_1252(b)).collect(),
@@ -635,7 +645,7 @@ fn windows_1252(byte: u8) -> char {
 }
 
 /// Replaces references, as in `AT&amp;T`. Unknown ones stay as they are.
-fn unescape(text: &str) -> String {
+pub(crate) fn unescape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('&') {

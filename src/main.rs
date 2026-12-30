@@ -5,6 +5,7 @@ mod chrome;
 mod compare_view;
 mod grid;
 mod scroll;
+mod tools_view;
 
 use eframe::egui;
 use std::ffi::OsStr;

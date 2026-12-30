@@ -30,6 +30,8 @@
 - [Opening a file](#opening-a-file)
 - [Working with tables](#working-with-tables)
 - [Editing and saving](#editing-and-saving)
+- [Finding and replacing](#finding-and-replacing)
+- [Working on all rows](#working-on-all-rows)
 - [Comparing two files](#comparing-two-files)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Good to know](#good-to-know)
@@ -41,6 +43,7 @@
 - **Tables inside tables.** Open a nested element as a table of its own, as deep as the file goes.
 - **Editing with undo.** Change values, and add, copy, or delete rows. Changes are marked in color until you save.
 - **Safe saving.** The new file is written completely before it replaces the old one.
+- **Tools for whole tables.** Find and replace, sort, filter, remove duplicates, rename or add columns, split and join files, and export to CSV or JSON, all without loading the file.
 - **Fast comparison** of two files of any size: XML, text, CSV, JSON, logs, and more. Copy differences from one file to the other, or edit them.
 - **Portable.** No installer, no settings folder, and no list of recent files.
 - Light and dark themes that follow your system, or a fixed choice.
@@ -71,6 +74,33 @@ The app looks for the main table of the file and shows it at once. The bar at th
 
 **Save** writes a complete new file beside the old one, and only then puts it in its place. If the disk is full or the power fails before that, the old file is still intact. This needs free space of about the size of the file. If another program changed the file in the meantime, the app does not overwrite it.
 
+## Finding and replacing
+
+- **Edit → Find** looks for a text in all values of the current table, including nested elements, from the selected row on. **F3** goes to the next row with a match, and starts again at the top after the last one. It searches the file as it was last saved.
+- **Edit → Replace** changes a text in all columns or in one. The names of elements and attributes are never touched.
+
+Without **Match capital letters**, small and capital letters from A to Z count as the same.
+
+## Working on all rows
+
+The **Tools** menu works on every row of the table that is shown. To work on a nested table, open it first.
+
+| Tool | What it does |
+| --- | --- |
+| **Check the XML** | Finds the first mistake, such as tags that do not match, and shows where it is |
+| **Sort rows** | By any column. Numbers are sorted as numbers, and rows without a value go first. |
+| **Keep or remove rows** | Those where a column contains or equals a text, is more or less than a number, or is not empty |
+| **Remove duplicates** | Keeps the first of the rows that agree in a column, or in everything |
+| **Add or fill a column** | Gives a value to the rows that lack it, or to all of them |
+| **Rename**, **Remove a column** | Elements, attributes, or the rows themselves |
+| **Split into files** | With a number of rows in each. Every file is complete XML. |
+| **Add rows of other files** | Joins files of the same kind |
+| **Export as CSV** or **JSON** | For Excel, databases, and scripts |
+
+Each tool, and **Replace**, asks for the name of a new file and leaves the open one alone, unless you choose the same name. Changes that you did not save yet are included in the new file.
+
+**Undo** does not cover these tools, so keep the original until you have looked at the result. Sorting needs free disk space of up to twice the size of the file. Removing duplicates needs memory for every different row, about 40 MB for a million.
+
 ## Comparing two files
 
 Drop two files on the window together, or choose **Tools → Compare files** and pick them. Then choose **Compare**.
@@ -88,7 +118,7 @@ Select a difference to change one of the files there:
 
 Nothing is written until you choose **Save**. Both files are saved in the same safe way, and then compared again.
 
-Files are compared line by line, in order. If the same records are in a different order in the two files, they are shown as differences.
+Files are compared line by line, in order. If the same records are in a different order in the two files, they are shown as differences. Sort both files by the same column first, such as `@id`, with **Tools → Sort rows**.
 
 To start a comparison from a script or a shortcut, use `xml-editor --compare left.xml right.xml`.
 
@@ -101,6 +131,8 @@ On macOS, use **Cmd** instead of **Ctrl**, and **Option** instead of **Alt**.
 | **Ctrl+O** | Open a file |
 | **Ctrl+D** | Compare files |
 | **Ctrl+G** | Go to a row |
+| **Ctrl+F**, **F3** | Find, find the next one |
+| **Ctrl+H** | Replace |
 | **Ctrl+S**, **Ctrl+Shift+S** | Save, save under another name |
 | **Ctrl+Z**, **Ctrl+Y** | Undo, redo |
 | **Ctrl+C**, **Ctrl+X**, **Ctrl+V** | Copy, cut, or paste a value |
@@ -118,7 +150,7 @@ On macOS, use **Cmd** instead of **Ctrl**, and **Option** instead of **Alt**.
 ## Good to know
 
 - Reading a whole file takes as long as the disk needs for it. An SSD makes a big difference.
-- UTF-8, ASCII, ISO-8859-1, and Windows-1252 files can be opened as tables. UTF-16 is not supported yet.
+- UTF-8, ASCII, ISO-8859-1, and Windows-1252 files can be opened as tables. For a UTF-16 file, the app offers to make a copy in UTF-8.
 - Of a single row or difference that is very large, only the first part is shown. Such a row can't be deleted or copied.
 - If another program changes the open file, press **F5** to read it again.
 - The app itself keeps no settings or history. The system may still keep its own records of the programs you run, and graphics drivers may keep a cache.
