@@ -106,7 +106,8 @@ pub struct Matcher {
 }
 
 impl Matcher {
-    /// With `case`, small and capital letters differ. `whole` is for values that are equal to `find`.
+    /// With `case`, small and capital letters differ. `whole` is for values that
+    /// are equal to `find`.
     pub fn new(find: &str, case: bool, whole: bool) -> Self {
         let find = if case {
             find.to_owned()
