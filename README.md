@@ -6,14 +6,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/jmazyar/XML-Editor/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/jmazyar/XML-Editor?label=release&sort=semver"></a>
+  <a href="https://github.com/jmazyar/XML-Editor/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/release-date/jmazyar/XML-Editor?label=latest%20release"></a>
   <a href="https://github.com/jmazyar/XML-Editor/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/jmazyar/XML-Editor/total?label=downloads&color=brightgreen"></a>
   <a href="https://www.rust-lang.org/"><img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-CE422B?logo=rust&logoColor=white"></a>
   <a href="https://www.egui.rs/"><img alt="Built with egui" src="https://img.shields.io/badge/built%20with-egui-4B6EAF"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/jmazyar/XML-Editor/releases/latest"><img alt="Download the latest version" height="50" src="https://img.shields.io/badge/%E2%AC%87%20Download%20the%20latest%20version-16A34A?style=for-the-badge&logo=github&logoColor=white"></a>
+  <a href="https://github.com/jmazyar/XML-Editor/releases/latest"><img alt="Download" height="50" src="https://img.shields.io/badge/%E2%AC%87%20Download-16A34A?style=for-the-badge&logo=github&logoColor=white"></a>
 </p>
 
 <p align="center">

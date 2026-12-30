@@ -1,7 +1,6 @@
 [package]
 name = "xml-editor"
-# No version here: a release takes it from its tag, and other builds report 0.0.0,
-# which the app shows as a development build.
+# No version: there is only the newest release, and the app shows when it was built.
 edition = "2024"
 rust-version = "1.95"
 description = "A portable viewer and editor for very large XML files."

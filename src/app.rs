@@ -1103,11 +1103,11 @@ impl App {
                 let shown = egui::Modal::new(Id::unique("about")).show(ctx, |ui| {
                     ui.set_width(320.0);
                     ui.heading("XML Editor");
-                    let version = match env!("CARGO_PKG_VERSION") {
-                        "0.0.0" => "Development build",
-                        version => version,
-                    };
-                    ui.weak(version);
+                    // Set by the workflow that builds the releases.
+                    ui.weak(match option_env!("XML_EDITOR_BUILD_DATE") {
+                        Some(date) => format!("Built on {date}"),
+                        None => "Development build".to_owned(),
+                    });
                     ui.add_space(6.0);
                     ui.label("Opens and compares very large files. Created by Javad Mazyar.");
                     ui.hyperlink("https://github.com/jmazyar/XML-Editor");
