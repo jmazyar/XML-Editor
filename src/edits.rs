@@ -307,7 +307,6 @@ impl Edits {
     ) -> io::Result<()> {
         let refused = || io::Error::other(PARTIAL);
         let at = row.end.ok_or_else(refused)?;
-        let close = row.close.ok_or_else(refused)?;
         let key = Key {
             at,
             replaces: false,
@@ -316,9 +315,13 @@ impl Edits {
         let mut added = match self.changes.get(&key) {
             Some(Change::Added(added)) => added.clone(),
             _ => {
-                let mut gap = vec![0; (at - close) as usize];
-                file.seek(SeekFrom::Start(close))?;
-                file.read_exact(&mut gap)?;
+                let mut gap = b"\n".to_vec();
+                // Of a very large row, only the end of the space is known.
+                if let Some(close) = row.close {
+                    gap = vec![0; (at - close) as usize];
+                    file.seek(SeekFrom::Start(close))?;
+                    file.read_exact(&mut gap)?;
+                }
                 Added {
                     table,
                     after: number,
@@ -396,8 +399,15 @@ impl Edits {
     /// The changes that count, in order. Those in deleted rows do not.
     fn effective(&self, from: u64, to: u64) -> impl Iterator<Item = (u64, u64, &Change)> {
         let mut passed = from;
-        self.changes.iter().filter_map(move |(key, change)| {
-            if key.at < passed || key.at >= to {
+        let first = Key {
+            at: from,
+            replaces: false,
+            column: String::new(),
+        };
+        let inside = self.changes.range(first..);
+        let inside = inside.take_while(move |(key, _)| key.at < to);
+        inside.filter_map(move |(key, change)| {
+            if key.at < passed {
                 return None;
             }
             let end = match change {

@@ -127,7 +127,7 @@ The app looks for the main table of the file and shows it at once. The bar at th
 
 Prefixes of names can be left out. Conditions look at the first 256 KB of an element. Other parts of XPath, such as `or`, `..`, and functions, are not supported.
 
-Without **Match capital letters**, small and capital letters from A to Z count as the same.
+Without **Match capital letters**, small and capital letters count as the same, in any language.
 
 ## Working on all rows
 
@@ -210,7 +210,7 @@ On macOS, use **Cmd** instead of **Ctrl**, and **Option** instead of **Alt**.
 
 - File and folder names can be in any language, such as `Größe.xml` or `订单.xml`. So can the text in a file, as long as your system has a font for it.
 - Reading a whole file takes as long as the disk needs for it. An SSD makes a big difference.
-- UTF-8, ASCII, ISO-8859-1, and Windows-1252 files can be opened as tables. For a UTF-16 file, the app offers to make a copy in UTF-8.
-- Of a single row or difference that is very large, only the first part is shown. Such a row can't be deleted or copied.
+- UTF-8 and ASCII files can be opened as tables, and so can those in the ISO-8859, Windows-125x, and KOI8 encodings. For a UTF-16 file, the app offers to make a copy in UTF-8.
+- Of a single row or difference that is very large, only the first part is shown. Such a row can be deleted, but not copied.
 - If another program changes the open file, press **F5** to read it again.
 - The app itself keeps no settings or history. The system may still keep its own records of the programs you run, and graphics drivers may keep a cache.

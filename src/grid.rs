@@ -345,6 +345,9 @@ impl Grid {
                 let file = setting.table.file();
                 let xml = match (command, row.close) {
                     (Command::DuplicateRow, Some(close)) => edits.read(file, row.offset, close),
+                    (Command::DuplicateRow, None) => {
+                        Err(std::io::Error::other("This row is too large to be copied."))
+                    }
                     _ => Ok(empty_row(encoding, row)),
                 };
                 xml.and_then(|xml| edits.add_row(file, setting.offset, *number, row, xml))

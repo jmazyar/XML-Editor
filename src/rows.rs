@@ -1,6 +1,7 @@
 //! Reads the rows that are on screen, and finds the table to show first.
 
 use crate::index::Index;
+use crate::letters::{self, Letters};
 use crate::scan::{Kind, Scanner, Token};
 use std::collections::HashMap;
 use std::fs::File;
@@ -23,6 +24,8 @@ pub enum Encoding {
     Utf8,
     /// Also used for ISO-8859-1, as browsers do.
     Windows1252,
+    /// Another one with one byte for a letter, by what its upper half means.
+    Other(&'static Letters),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,7 +71,8 @@ pub struct Row {
     pub content_end: Option<u64>,
     /// Just after its closing tag, unless it is partial.
     pub close: Option<u64>,
-    /// The same, with the space up to what follows.
+    /// The same, with the space up to what follows. Known for most partial rows
+    /// too, so that they can be deleted.
     pub end: Option<u64>,
     /// Where its own text is, or can be added.
     pub text: Option<Slot>,
@@ -137,9 +141,9 @@ pub(crate) fn encoding_of(bytes: &[u8]) -> io::Result<Encoding> {
     match declared {
         "utf-8" | "utf8" | "us-ascii" | "ascii" => Ok(Encoding::Utf8),
         "windows-1252" | "cp1252" | "iso-8859-1" | "latin1" => Ok(Encoding::Windows1252),
-        other => Err(invalid(&format!(
-            "The encoding {other} is not supported yet."
-        ))),
+        other => letters::named(other).map(Encoding::Other).ok_or_else(|| {
+            invalid(&format!("The encoding {other} is not supported yet."))
+        }),
     }
 }
 
@@ -243,6 +247,23 @@ impl Table {
         Some(first + before.saturating_sub(1) as u64)
     }
 
+    /// Whether a closing tag is the last thing before a position of the file,
+    /// apart from space.
+    fn ends_with(&mut self, name: &[u8], at: u64) -> bool {
+        let len = at.min(64 * 1024);
+        let mut bytes = Vec::new();
+        let read = self
+            .file
+            .seek(SeekFrom::Start(at - len))
+            .and_then(|_| (&mut self.file).take(len).read_to_end(&mut bytes));
+        read.is_ok()
+            && bytes
+                .trim_ascii_end()
+                .strip_suffix(b">")
+                .and_then(|tag| tag.trim_ascii_end().strip_suffix(name))
+                .is_some_and(|before| before.ends_with(b"</"))
+    }
+
     /// The rows around `row`, and its place among them.
     pub fn row(&mut self, row: u64) -> Option<(Arc<Vec<Row>>, usize)> {
         let segment = self.index.segment(row)?;
@@ -267,7 +288,19 @@ impl Table {
             return None;
         }
         self.error = None;
-        let rows = Arc::new(parse(self.encoding, segment.start, &bytes));
+        let mut rows = parse(self.encoding, segment.start, &bytes);
+        // Only the last row of a segment can be too large to be read whole. It
+        // ends where the segment does, if its closing tag is there.
+        if all > LONGEST
+            && !self.index.cut_off()
+            && let Some(row) = rows.last_mut().filter(|row| row.partial)
+        {
+            let name = name_in(&bytes[(row.offset - segment.start) as usize..]);
+            if self.ends_with(name, segment.end) {
+                row.end = Some(segment.end);
+            }
+        }
+        let rows = Arc::new(rows);
         if self.kept.len() >= KEPT
             && let Some(oldest) = self
                 .kept
@@ -640,7 +673,7 @@ pub(crate) fn attributes_in(encoding: Encoding, tag: &[u8]) -> Vec<Attribute> {
 pub(crate) fn decode(encoding: Encoding, bytes: &[u8]) -> String {
     match encoding {
         Encoding::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
-        Encoding::Windows1252 => bytes.iter().map(|&b| windows_1252(b)).collect(),
+        _ => bytes.iter().map(|&b| letter(encoding, b)).collect(),
     }
 }
 
@@ -649,16 +682,28 @@ pub(crate) fn decode(encoding: Encoding, bytes: &[u8]) -> String {
 pub(crate) fn encode(encoding: Encoding, text: &str) -> Vec<u8> {
     match encoding {
         Encoding::Utf8 => text.as_bytes().to_vec(),
-        Encoding::Windows1252 => {
+        _ => {
             let mut out = Vec::with_capacity(text.len());
             for c in text.chars() {
-                match (0..=255).find(|&b| windows_1252(b) == c) {
+                if c.is_ascii() {
+                    out.push(c as u8);
+                    continue;
+                }
+                match (0x80..=0xFF).find(|&b| letter(encoding, b) == c) {
                     Some(byte) => out.push(byte),
                     None => out.extend(format!("&#{};", c as u32).into_bytes()),
                 }
             }
             out
         }
+    }
+}
+
+/// What a byte means in an encoding with one byte for a letter.
+fn letter(encoding: Encoding, byte: u8) -> char {
+    match encoding {
+        Encoding::Other(letters) if byte >= 0x80 => letters[byte as usize - 0x80],
+        _ => windows_1252(byte),
     }
 }
 
@@ -824,7 +869,10 @@ mod tests {
         let (rows, at) = table.row(0).unwrap();
         assert!(rows[at].partial);
         assert_eq!(text(&rows[at], "a").unwrap(), "1");
+        // It can be deleted, but not copied.
+        let (end, close) = (rows[at].end, rows[at].close);
         let (rows, at) = table.row(1).unwrap();
+        assert_eq!((end, close), (Some(rows[at].offset), None));
         assert!(!rows[at].partial);
         assert_eq!(text(&rows[at], "a").unwrap(), "2");
     }
@@ -846,6 +894,10 @@ mod tests {
         let mut table = table(&file.0);
         let (rows, at) = table.row(0).unwrap();
         assert_eq!(text(&rows[at], "@a").unwrap(), "ü");
+        let polish = b"<?xml version='1.0' encoding='ISO-8859-2'?><t><r a='\xA3\xF3d\xBC'/></t>";
+        let encoding = start_of(&Temp::new("polish", polish).0).unwrap().encoding;
+        assert_eq!(decode(encoding, b"\xA3\xF3d\xBC"), "Łódź");
+        assert_eq!(encode(encoding, "Łódź €"), b"\xA3\xF3d\xBC &#8364;");
         let file = Temp::new("utf16", b"\xFF\xFE<\0a\0/\0>\0");
         assert!(start_of(&file.0).is_err());
         let file = Temp::new("text", "no markup here");

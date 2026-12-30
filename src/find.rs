@@ -79,9 +79,25 @@ pub(crate) fn leaves(encoding: Encoding, row: &[u8]) -> Vec<Leaf> {
     out
 }
 
+/// In small letters. Every letter stays where it is, so the few that would take
+/// up more or fewer bytes stay as they are.
+fn small(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    let one = |c: char| {
+        let mut all = c.to_lowercase();
+        match (all.next(), all.next()) {
+            (Some(small), None) if small.len_utf8() == c.len_utf8() => small,
+            _ => c,
+        }
+    };
+    text.chars().map(one).collect()
+}
+
 /// What to look for.
 pub struct Matcher {
-    /// In small letters, unless `case`.
+    /// In small letters, by [`small`], unless `case`.
     find: String,
     case: bool,
     whole: bool,
@@ -90,13 +106,12 @@ pub struct Matcher {
 }
 
 impl Matcher {
-    /// With `case`, small and capital letters differ. Without it, those from A
-    /// to Z are the same. `whole` is for values that are equal to `find`.
+    /// With `case`, small and capital letters differ. `whole` is for values that are equal to `find`.
     pub fn new(find: &str, case: bool, whole: bool) -> Self {
         let find = if case {
             find.to_owned()
         } else {
-            find.to_ascii_lowercase()
+            small(find)
         };
         // Other letters depend on the encoding, or may be escaped.
         let plain = |c: char| !(c.is_ascii_alphanumeric() || " .,-_/:".contains(c));
@@ -127,12 +142,12 @@ impl Matcher {
 
     /// Where the matches start. They are as long as the text to find.
     fn matches(&self, text: &str) -> Vec<usize> {
-        let small;
+        let folded;
         let text = if self.case {
             text
         } else {
-            small = text.to_ascii_lowercase();
-            &small
+            folded = small(text);
+            &folded
         };
         if self.whole {
             return if text == self.find { vec![0] } else { vec![] };
@@ -289,6 +304,10 @@ mod tests {
         assert!(Matcher::new("ab", false, true).is_in("AB"));
         assert!(!Matcher::new("ab", false, true).is_in("abc"));
         assert!(!Matcher::new("", false, false).is_in("abc"));
+        // Letters of any language, at the places where they were.
+        let city = Matcher::new("ÖLN", false, false);
+        assert_eq!(city.replace("İ Köln KÖLN", "-"), Some(("İ K- K-".into(), 2)));
+        assert!(city.may_match("<r>KÖLN</r>".as_bytes()));
         // However it is written.
         assert!(Matcher::new("R&D", false, false).may_match(b"<r>r&amp;d</r>"));
         assert!(Matcher::new("abc", false, false).may_match(b"<r>&#65;bc</r>"));
