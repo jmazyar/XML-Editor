@@ -4,14 +4,26 @@ mod app;
 mod chrome;
 mod compare_view;
 mod grid;
+mod nested;
 mod scroll;
 mod tools_view;
+mod update;
 
 use eframe::egui;
 use std::ffi::OsStr;
 
 fn main() -> eframe::Result {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    update::clean_up();
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    // First, because nothing is remembered from the last time.
+    let theme = match args.first().and_then(|arg| arg.to_str()) {
+        Some("--light") => Some(egui::ThemePreference::Light),
+        Some("--dark") => Some(egui::ThemePreference::Dark),
+        _ => None,
+    };
+    if theme.is_some() {
+        args.remove(0);
+    }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/app_icon.png"))
         .expect("the icon is a PNG file");
     let mut viewport = egui::ViewportBuilder::default()
@@ -38,6 +50,9 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let mut app = app::App::new(&cc.egui_ctx);
+            if let Some(theme) = theme {
+                app.set_theme(&cc.egui_ctx, theme);
+            }
             match &args[..] {
                 [flag, left, right] if flag == OsStr::new("--compare") => {
                     app.compare(left.as_ref(), right.as_ref());

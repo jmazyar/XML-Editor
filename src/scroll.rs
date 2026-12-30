@@ -122,8 +122,31 @@ pub fn grouped(number: u64) -> String {
     out
 }
 
+/// The size of a file, such as `3.4 MB`.
+pub fn file_size(bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} bytes"),
+        1_000..1_000_000 => format!("{:.1} KB", bytes as f64 / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        _ => format!("{:.2} GB", bytes as f64 / 1e9),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn file_sizes() {
+        for (size, text) in [
+            (0, "0 bytes"),
+            (999, "999 bytes"),
+            (10_600, "10.6 KB"),
+            (3_400_000, "3.4 MB"),
+            (20_000_000_000, "20.00 GB"),
+        ] {
+            assert_eq!(super::file_size(size), text);
+        }
+    }
+
     #[test]
     fn groups() {
         for (number, text) in [(0, "0"), (999, "999"), (1000, "1,000"), (1234567, "1,234,567")] {

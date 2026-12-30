@@ -2,6 +2,7 @@
 //! sight are read and drawn.
 
 use crate::compare_view::{ADDED, CHANGED, REMOVED};
+use crate::nested::{self, Nested, Spot};
 use crate::scroll::{self, BAR, Scroll, grouped, row_after_keys};
 use eframe::egui;
 use egui::text::{LayoutJob, TextWrapping};
@@ -14,10 +15,10 @@ use std::sync::Arc;
 use xml_core::edits::{Edits, Key as EditKey, empty_row};
 use xml_core::rows::{Cell, Encoding, Place, Row, Table, Value, parse};
 
-const ROW: f32 = 22.0;
+pub const ROW: f32 = 22.0;
 const HEADER: f32 = 26.0;
 /// The space beside the text of a cell.
-const PAD: f32 = 6.0;
+pub const PAD: f32 = 6.0;
 /// The longest text that is laid out for a cell.
 const SHOWN: usize = 400;
 /// Files with random names would add columns without end.
@@ -26,6 +27,16 @@ const COLUMNS: usize = 1000;
 struct Column {
     name: String,
     width: f32,
+    /// Its width before an inner table made it wider.
+    before: Option<f32>,
+}
+
+/// Where a row is on screen.
+#[derive(Clone, Copy)]
+struct Spread {
+    number: u64,
+    top: f32,
+    height: f32,
 }
 
 /// What a row on screen is, apart from its content.
@@ -67,6 +78,11 @@ impl Seen {
 
     fn deleted(&self, edits: &Edits) -> bool {
         matches!(self.source, Source::File(_)) && edits.is_deleted(self.row())
+    }
+
+    /// Whether it is in the file, and whole, so that its elements can be found.
+    fn has_place(&self) -> bool {
+        matches!(self.source, Source::File(_)) && self.row().close.is_some()
     }
 
     /// The text of a cell, unless it has elements.
@@ -117,15 +133,29 @@ pub struct Setting<'a> {
     pub edits: &'a mut Edits,
     /// The position of the table in the file.
     pub offset: u64,
+    /// Whether the elements inside of rows are shown in place.
+    pub nested: bool,
     /// Whether the keys are meant for the table.
     pub keys: bool,
+}
+
+/// The width of a new column whose longest text has so many letters.
+fn width_for(letters: usize) -> f32 {
+    (letters as f32 * 7.5 + 2.0 * PAD).clamp(60.0, 320.0)
 }
 
 pub struct Grid {
     columns: Vec<Column>,
     by_name: HashMap<String, usize>,
+    /// How many of the columns keep their width.
+    settled: usize,
     pub scroll: Scroll,
     left: f32,
+    nested: Nested,
+    /// The boxes on screen that open and close something.
+    boxes: Vec<(Rect, Spot)>,
+    /// How many rows were in sight, if some are higher than others.
+    in_sight: f64,
     /// The selected row and column.
     pub selected: (u64, usize),
     added: Vec<Added>,
@@ -149,10 +179,15 @@ impl Default for Grid {
             columns: vec![Column {
                 name: "Element".into(),
                 width: 110.0,
+                before: None,
             }],
             by_name: HashMap::new(),
+            settled: 0,
             scroll: Scroll::default(),
             left: 0.0,
+            nested: Nested::default(),
+            boxes: Vec::new(),
+            in_sight: 0.0,
             selected: (0, 0),
             added: Vec::new(),
             revision: None,
@@ -166,7 +201,7 @@ impl Default for Grid {
     }
 }
 
-fn shorten(text: &str) -> String {
+pub fn shorten(text: &str) -> String {
     let mut short: String = text.chars().take(SHOWN).collect();
     if short.len() < text.len() {
         short.push('…');
@@ -176,7 +211,7 @@ fn shorten(text: &str) -> String {
 }
 
 /// Text in one line, cut off at `width`.
-fn text(painter: &Painter, rect: Rect, text: String, color: Color32) {
+pub fn text(painter: &Painter, rect: Rect, text: String, color: Color32) {
     let mut job = LayoutJob::simple_singleline(text, FontId::proportional(13.0), color);
     job.wrap = TextWrapping::truncate_at_width((rect.width() - 2.0 * PAD).max(0.0));
     let galley = painter.layout_job(job);
@@ -192,6 +227,7 @@ impl Grid {
     /// Keeps the place in the table while it is read again.
     pub fn keep_place(&mut self) {
         self.kept = Some((self.scroll.top, self.selected.0));
+        self.nested.forget();
         self.revision = None;
     }
 
@@ -308,6 +344,7 @@ impl Grid {
             return;
         }
         self.revision = Some(setting.edits.revision);
+        self.nested.refresh();
         let encoding = setting.table.encoding();
         let added = setting.edits.added(setting.offset).into_iter();
         self.added = added
@@ -383,22 +420,36 @@ impl Grid {
         })
     }
 
-    /// Adds the columns that `rows` have and no row before them had.
-    fn learn(&mut self, rows: &[Seen]) {
+    /// Adds the columns that `rows` have and no row before them had, wide enough
+    /// for the longest value there. `complete` is false while more rows are
+    /// about to appear below them.
+    fn learn(&mut self, rows: &[Seen], complete: bool) {
         for cell in rows.iter().flat_map(|seen| &seen.row().cells) {
-            if self.by_name.contains_key(&cell.column) || self.columns.len() >= COLUMNS {
-                continue;
-            }
-            self.by_name.insert(cell.column.clone(), self.columns.len());
-            let longest = match &cell.value {
+            let column = match self.by_name.get(&cell.column).copied() {
+                // Its width may be the user's by now.
+                Some(column) if column < self.settled => continue,
+                Some(column) => column,
+                None if self.columns.len() >= COLUMNS => continue,
+                None => {
+                    let column = self.columns.len();
+                    self.by_name.insert(cell.column.clone(), column);
+                    self.columns.push(Column {
+                        name: cell.column.clone(),
+                        width: width_for(cell.column.chars().count() + 1),
+                        before: None,
+                    });
+                    column
+                }
+            };
+            let letters = match &cell.value {
                 Value::Text(text) => text.chars().take(40).count(),
                 _ => 12,
             };
-            let letters = longest.max(cell.column.chars().count() + 1);
-            self.columns.push(Column {
-                name: cell.column.clone(),
-                width: (letters as f32 * 7.5 + 2.0 * PAD).clamp(60.0, 320.0),
-            });
+            let width = &mut self.columns[column].width;
+            *width = width.max(width_for(letters));
+        }
+        if complete {
+            self.settled = self.columns.len();
         }
     }
 
@@ -423,12 +474,123 @@ impl Grid {
         }
     }
 
+    /// Gives the columns the width they had without inner tables.
+    fn narrow(&mut self) {
+        for column in &mut self.columns {
+            column.width = column.before.take().unwrap_or(column.width);
+        }
+    }
+
+    fn toggle(&mut self, spot: Spot) {
+        self.nested.toggle(spot);
+        self.narrow();
+    }
+
+    /// The height of a row, with the inner tables that are open in it.
+    fn height_of(&mut self, setting: &mut Setting, seen: &Seen) -> f32 {
+        if !self.nested.any() || !seen.has_place() {
+            return ROW;
+        }
+        self.learn(std::slice::from_ref(seen), false);
+        let encoding = setting.table.encoding();
+        let mut height = ROW;
+        for cell in &seen.row().cells {
+            let file = setting.table.file();
+            let open = self.nested.open(file, encoding, setting.edits, seen.row(), cell);
+            let Some((inner, new)) = open else {
+                continue;
+            };
+            height = height.max(inner.row_height());
+            if new && let Some(&column) = self.by_name.get(&cell.column) {
+                let column = &mut self.columns[column];
+                let wanted = nested::column_width(&inner).min(1200.0);
+                if wanted > column.width {
+                    column.before.get_or_insert(column.width);
+                    column.width = wanted;
+                }
+            }
+        }
+        height
+    }
+
+    fn height_at(&mut self, setting: &mut Setting, number: u64) -> f32 {
+        match self.seen(setting.table, number) {
+            Some(seen) => self.height_of(setting, &seen),
+            None => ROW,
+        }
+    }
+
+    /// The top row, with the part of it that is out of sight, when `row` is at the
+    /// bottom of a table of this height.
+    fn top_for_last(&mut self, setting: &mut Setting, row: u64, height: f32) -> f64 {
+        let mut room = height;
+        let mut number = row;
+        loop {
+            let height = self.height_at(setting, number);
+            if height >= room {
+                return number as f64 + f64::from((height - room) / height);
+            }
+            if number == 0 {
+                return 0.0;
+            }
+            room -= height;
+            number -= 1;
+        }
+    }
+
+    /// Scrolls until `row` is in sight.
+    fn show_row(&mut self, setting: &mut Setting, row: u64, height: f32) {
+        if !self.nested.any() || (row as f64) < self.scroll.top {
+            self.scroll.show_row(row, f64::from(height / ROW));
+        } else {
+            let top = self.top_for_last(setting, row, height).min(row as f64);
+            self.scroll.top = self.scroll.top.max(top);
+        }
+    }
+
+    /// Scrolls down by a distance, or up if it is negative, over rows of
+    /// different heights.
+    fn roll(&mut self, setting: &mut Setting, distance: f32, rows: u64) {
+        let mut rest = f64::from(distance.abs());
+        while rest > 0.0 {
+            let top = self.scroll.top;
+            let number = if distance > 0.0 {
+                top.floor()
+            } else {
+                top.ceil() - 1.0
+            };
+            if number < 0.0 || number >= rows as f64 {
+                break;
+            }
+            let height = f64::from(self.height_at(setting, number as u64));
+            // What is left of this row in that direction.
+            let part = if distance > 0.0 {
+                number + 1.0 - top
+            } else {
+                top - number
+            };
+            let step = part.min(rest / height);
+            self.scroll.top += if distance > 0.0 { step } else { -step };
+            if step < part {
+                break;
+            }
+            // Exactly at the edge, whatever was rounded.
+            self.scroll.top = self.scroll.top.round();
+            rest -= part * height;
+        }
+    }
+
     /// Returns the element that was opened, if any.
     pub fn show(&mut self, ui: &mut Ui, mut setting: Setting) -> Option<Place> {
         self.read_added(&setting);
+        if self.nested.set_all(setting.nested) {
+            self.narrow();
+        }
         let all = ui.available_rect_before_wrap();
         let id = ui.scope_id().with("table");
         let added: usize = self.added.iter().map(|a| a.rows.len()).sum();
+        // Asked first: rows may still be added until it is true.
+        let done = setting.table.index.done();
         let in_file = setting.table.index.rows();
         let rows = if in_file == 0 { 0 } else { in_file + added as u64 };
         let digits = grouped(rows.max(1)).len().max(4);
@@ -463,24 +625,69 @@ impl Grid {
         }
 
         let response = ui.interact(body, id, Sense::click());
-        self.scroll.wheel(ui, &response, ROW);
+        // A box that was pressed, where it was drawn last.
+        let pressed = response.interact_pointer_pos().and_then(|at| {
+            let pressed = self.boxes.iter().find(|(rect, _)| rect.contains(at));
+            pressed.map(|(_, spot)| spot.clone())
+        });
+        if response.clicked()
+            && let Some(spot) = &pressed
+        {
+            self.toggle(spot.clone());
+        }
+        if !self.nested.any() {
+            self.scroll.wheel(ui, &response, ROW);
+        } else if response.contains_pointer() {
+            let distance = -ui.input(|i| i.smooth_scroll_delta().y);
+            self.roll(&mut setting, distance, rows);
+        }
         if response.contains_pointer() {
             self.left -= ui.input(|i| i.smooth_scroll_delta().x);
         }
         if keys && rows > 0 {
-            let row = row_after_keys(ui, self.selected.0, rows, in_view);
+            let page = if self.nested.any() { self.in_sight } else { in_view };
+            let row = row_after_keys(ui, self.selected.0, rows, page);
             let (right, left) =
                 ui.input(|i| (i.num_presses(Key::ArrowRight), i.num_presses(Key::ArrowLeft)));
-            self.select(row, right, left, in_view, body.width());
+            self.select(&mut setting, row, right, left, body);
         }
+        // How many rows are in sight at the end of the table.
+        let in_view = if self.nested.any() && done && rows > 0 {
+            rows as f64 - self.top_for_last(&mut setting, rows - 1, body.height())
+        } else {
+            in_view
+        };
         self.scroll.limit(rows, in_view);
 
         let first = self.scroll.top as u64;
-        let last = (first + in_view.ceil() as u64 + 1).min(rows);
-        let seen: Vec<Seen> = (first..last)
+        let most = (body.height() / ROW).ceil() as u64;
+        let last = (first + most + 1).min(rows);
+        let mut seen: Vec<Seen> = (first..last)
             .filter_map(|n| self.seen(setting.table, n))
             .collect();
-        self.learn(&seen);
+        self.learn(&seen, done || last < rows);
+        let mut spread: Vec<Spread> = Vec::with_capacity(seen.len());
+        for seen in &seen {
+            let height = self.height_of(&mut setting, seen);
+            let top = match spread.last() {
+                Some(before) => before.top + before.height,
+                None => {
+                    let above = (self.scroll.top - seen.number as f64) * f64::from(height);
+                    body.top() - above as f32
+                }
+            };
+            if top >= body.bottom() {
+                break;
+            }
+            spread.push(Spread {
+                number: seen.number,
+                top,
+                height,
+            });
+        }
+        seen.truncate(spread.len());
+        let whole = |s: &&Spread| s.top >= body.top() && s.top + s.height <= body.bottom();
+        self.in_sight = spread.iter().filter(whole).count() as f64;
         if self.find.is_none()
             && let Some(name) = self.find_column.take()
             && let Some(&column) = self.by_name.get(&name)
@@ -498,19 +705,18 @@ impl Grid {
             edges.push(edge);
             edge += column.width;
         }
-        let top = self.scroll.top;
-        let top_of = |row: u64| body.top() + ((row as f64 - top) * f64::from(ROW)) as f32;
 
         // Clicks.
         let under = response
             .interact_pointer_pos()
             .or_else(|| response.hover_pos())
             .and_then(|at| {
-                let row = (top + f64::from((at.y - body.top()) / ROW)) as u64;
+                let row = spread.iter().find(|s| at.y < s.top + s.height)?;
                 let column = edges.iter().rposition(|&x| x <= at.x)?;
-                (row < rows && at.x < edge).then_some((row, column))
+                (at.x < edge).then_some((row.number, column))
             });
         if let Some(under) = under
+            && pressed.is_none()
             && (response.clicked() || response.secondary_clicked())
         {
             self.commit(setting.edits, setting.table.encoding());
@@ -524,7 +730,7 @@ impl Grid {
         // A menu may ask for a row that was scrolled out of sight.
         let selected = match selected {
             None if command.is_some() && self.selected.0 < rows => {
-                self.scroll.show_row(self.selected.0, in_view);
+                self.show_row(&mut setting, self.selected.0, body.height());
                 self.seen(setting.table, self.selected.0)
             }
             selected => selected,
@@ -539,10 +745,28 @@ impl Grid {
                 seen.text(setting.edits, &name).unwrap_or_default()
             };
             let enter = keys && ui.input(|i| i.key_pressed(Key::Enter));
-            if (response.double_clicked() && under == Some(self.selected)) || enter {
+            let twice = response.double_clicked() && pressed.is_none();
+            if (twice && under == Some(self.selected)) || enter {
                 match &place {
                     Some(place) => open = Some(place.clone()),
                     None => command = Some(Command::Edit),
+                }
+            }
+            // Space opens or closes elements in place.
+            if keys
+                && seen.has_place()
+                && let Some(cell) = seen.cell(&name)
+                && nested::count_of(&cell.value).is_some()
+            {
+                let is_space = |event: &Event| matches!(event, Event::Text(text) if text == " ");
+                let space = ui.input_mut(|i| {
+                    let space = i.events.iter().any(is_space);
+                    i.events.retain(|event| !is_space(event));
+                    space
+                });
+                if space {
+                    self.toggle((seen.row().offset, name.clone()));
+                    ui.ctx().request_repaint();
                 }
             }
             if keys {
@@ -592,17 +816,17 @@ impl Grid {
             }
         }
 
-        self.paint_rows(ui, &setting, &seen, (all, body), &edges);
+        self.boxes = self.paint_rows(ui, &setting, (&seen, &spread), (all, body), &edges);
         if let Some(&x) = edges.get(self.selected.1)
-            && rows > 0
+            && let Some(row) = spread.iter().find(|s| s.number == self.selected.0)
         {
-            let size = vec2(self.columns[self.selected.1].width, ROW);
-            let cell = Rect::from_min_size(pos2(x, top_of(self.selected.0)), size);
+            let size = vec2(self.columns[self.selected.1].width, row.height);
+            let cell = Rect::from_min_size(pos2(x, row.top), size);
             let stroke = ui.visuals().selection.stroke;
             ui.painter_at(body)
                 .rect_stroke(cell, 0.0, stroke, StrokeKind::Inside);
         }
-        self.show_editor(ui, &mut setting, body, (rows, in_view), &edges);
+        self.show_editor(ui, &mut setting, body, (rows, &spread), &edges);
 
         // Column names, with an edge to drag.
         let visuals = ui.visuals().clone();
@@ -630,7 +854,10 @@ impl Grid {
                 let drag = ui
                     .interact(grip, id.with(("column", n)), Sense::drag())
                     .on_hover_cursor(CursorIcon::ResizeHorizontal);
-                column.width = (column.width + drag.drag_delta().x).clamp(30.0, 2000.0);
+                if drag.dragged() {
+                    column.width = (column.width + drag.drag_delta().x).clamp(30.0, 2000.0);
+                    column.before = None;
+                }
             }
         }
 
@@ -662,14 +889,14 @@ impl Grid {
     }
 
     /// Moves the selection to `row`, and by some columns.
-    fn select(&mut self, row: u64, right: usize, left: usize, in_view: f64, width: f32) {
+    fn select(&mut self, setting: &mut Setting, row: u64, right: usize, left: usize, body: Rect) {
         let column = (self.selected.1 + right).min(self.columns.len() - 1);
         let column = column.saturating_sub(left);
         if (row, column) != self.selected {
             self.selected = (row, column);
             self.notice = None;
-            self.scroll.show_row(row, in_view);
-            self.show_column(column, width);
+            self.show_row(setting, row, body.height());
+            self.show_column(column, body.width());
         }
     }
 
@@ -727,10 +954,11 @@ impl Grid {
         &self,
         ui: &Ui,
         setting: &Setting,
-        seen: &[Seen],
+        (seen, spread): (&[Seen], &[Spread]),
         (all, body): (Rect, Rect),
         edges: &[f32],
-    ) {
+    ) -> Vec<(Rect, Spot)> {
+        let mut boxes = Vec::new();
         let edits = &*setting.edits;
         let visuals = ui.visuals();
         let painter = ui.painter_at(body);
@@ -738,11 +966,10 @@ impl Grid {
             pos2(all.left(), body.top()),
             pos2(body.left(), body.bottom()),
         ));
-        for seen in seen {
+        for (seen, spread) in seen.iter().zip(spread) {
             let row = seen.row();
-            let from_top = (seen.number as f64 - self.scroll.top) * f64::from(ROW);
-            let y = body.top() + from_top as f32;
-            let across = Rect::from_min_max(pos2(body.left(), y), pos2(body.right(), y + ROW));
+            let (y, bottom) = (spread.top, spread.top + spread.height);
+            let across = Rect::from_min_max(pos2(body.left(), y), pos2(body.right(), bottom));
             let added = matches!(seen.source, Source::Added(..));
             let deleted = seen.deleted(edits);
             if deleted {
@@ -780,16 +1007,34 @@ impl Grid {
                     text(&painter, rect, shorten(value), visuals.text_color());
                     continue;
                 }
-                let link = visuals.hyperlink_color;
-                let (shown, color) = match seen.cell(&column.name).map(|c| &c.value) {
-                    None => continue,
-                    Some(Value::Text(text)) => (shorten(text), visuals.text_color()),
-                    Some(Value::Nested { children, .. }) => {
-                        (format!("▶ {}", grouped(*children)), link)
-                    }
-                    Some(Value::List(count)) => (format!("▶ {} ×", grouped(*count)), link),
+                let Some(cell) = seen.cell(&column.name) else {
+                    continue;
                 };
-                text(&painter, rect, shown, color);
+                if let Value::Text(value) = &cell.value {
+                    text(&painter, rect, shorten(value), visuals.text_color());
+                } else if let Some(label) = nested::count_of(&cell.value) {
+                    let inner = self.nested.get(row, cell).filter(|_| seen.has_place());
+                    let spot = seen.has_place().then(|| (row.offset, cell.column.clone()));
+                    let open = inner.is_some();
+                    nested::paint_box(
+                        &painter,
+                        visuals,
+                        rect,
+                        &label,
+                        open,
+                        spot.as_ref(),
+                        &mut boxes,
+                    );
+                    if let Some(inner) = inner {
+                        let mut room = rect;
+                        room.max.y = bottom;
+                        let painter = painter.with_clip_rect(room.intersect(body));
+                        inner.paint(&painter, visuals, nested::start_in(rect), &mut boxes);
+                    }
+                }
+            }
+            if spread.height > ROW {
+                painter.hline(body.x_range(), bottom, line_of(ui));
             }
             if deleted {
                 painter.hline(body.x_range(), y + ROW / 2.0, Stroke::new(1.0, REMOVED));
@@ -798,6 +1043,7 @@ impl Grid {
         for (x, column) in edges.iter().zip(&self.columns) {
             painter.vline(x + column.width, body.y_range(), line_of(ui));
         }
+        boxes
     }
 
     /// The text field over a cell, or the window for long text.
@@ -806,7 +1052,7 @@ impl Grid {
         ui: &mut Ui,
         setting: &mut Setting,
         body: Rect,
-        (rows, in_view): (u64, f64),
+        (rows, spread): (u64, &[Spread]),
         edges: &[f32],
     ) {
         let encoding = setting.table.encoding();
@@ -843,7 +1089,13 @@ impl Grid {
             }
             return;
         }
-        let y = body.top() + ((editing.seen.number as f64 - self.scroll.top) * f64::from(ROW)) as f32;
+        let row = spread.iter().find(|s| s.number == editing.seen.number);
+        if row.is_none() && !editing.focused {
+            // It was scrolled to just now, and is shown the next time.
+            ui.ctx().request_repaint();
+            return;
+        }
+        let y = row.map_or(f32::INFINITY, |row| row.top);
         let size = vec2(self.columns[editing.column].width.max(120.0), ROW);
         let rect = Rect::from_min_size(pos2(edges[editing.column], y), size);
         if !body.intersects(rect) {
@@ -881,7 +1133,7 @@ impl Grid {
             let row = (self.selected.0 + u64::from(enter)).min(rows.saturating_sub(1));
             let (right, left) = (usize::from(tab && !shift), usize::from(tab && shift));
             let notice = self.notice.take();
-            self.select(row, right, left, in_view, body.width());
+            self.select(setting, row, right, left, body);
             self.notice = notice;
             if tab {
                 // egui moved on to another widget, which must not keep the keys.

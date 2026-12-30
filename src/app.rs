@@ -4,8 +4,9 @@
 use crate::chrome;
 use crate::compare_view::CompareView;
 use crate::grid::{Command, Grid, Setting};
-use crate::scroll::grouped;
+use crate::scroll::{file_size, grouped};
 use crate::tools_view::{Answer, Form, Kind, Wanted};
+use crate::update::{self, Update};
 use eframe::egui;
 use egui::{Context, Frame, Id, Key, KeyboardShortcut, Modifiers, Panel, ThemePreference, Ui};
 use std::path::{Path, PathBuf};
@@ -40,6 +41,8 @@ const REPLACE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key:
 const GO_TO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::G);
 const COMPARE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
 const RELOAD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F5);
+const NESTED: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
+const ABOUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F1);
 const UP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowUp);
 
 /// An element that is, or was, shown as a table.
@@ -143,6 +146,8 @@ enum View {
 #[derive(Clone)]
 enum Leave {
     Exit,
+    /// Starts the new app at this path.
+    Restart(PathBuf),
     CloseFile,
     Reload,
     Open(PathBuf),
@@ -197,6 +202,9 @@ pub struct App {
     utf16: Option<PathBuf>,
     /// Keep the old file when saving.
     backup: bool,
+    update: Update,
+    /// Show the elements inside of rows in place.
+    nested: bool,
     /// The window may close.
     leaving: bool,
 }
@@ -222,8 +230,15 @@ impl App {
             wanted: None,
             utf16: None,
             backup: false,
+            update: Update::default(),
+            nested: false,
             leaving: false,
         }
+    }
+
+    pub fn set_theme(&mut self, ctx: &Context, theme: ThemePreference) {
+        self.theme = theme;
+        ctx.set_theme(theme);
     }
 
     pub fn open(&mut self, path: &Path) {
@@ -270,7 +285,7 @@ impl App {
     fn leave_now(&mut self, ctx: &Context, leave: Leave) {
         match leave {
             // It has buttons to save or discard them.
-            Leave::Exit if self.compare.unsaved() => {
+            Leave::Exit | Leave::Restart(_) if self.compare.unsaved() => {
                 self.view = View::Compare;
                 self.compare.notice =
                     Some("Save or discard the changes to the compared files first.".into());
@@ -278,6 +293,16 @@ impl App {
             Leave::Exit => {
                 self.leaving = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Leave::Restart(app) => {
+                let file = self.document.as_ref().map(|d| d.path.as_path());
+                match update::restart(&app, file) {
+                    Ok(()) => self.leave_now(ctx, Leave::Exit),
+                    Err(_) => {
+                        let text = "The new build is in place. Close the app and start it again.";
+                        self.dialog = Some(Dialog::Error(text.into()));
+                    }
+                }
             }
             Leave::CloseFile => self.document = None,
             Leave::Reload => {
@@ -617,6 +642,9 @@ impl App {
 
     fn shortcuts(&mut self, ctx: &Context) {
         let pressed = |keys: &KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(keys));
+        if pressed(&ABOUT) {
+            self.dialog = Some(Dialog::About);
+        }
         if pressed(&OPEN) {
             self.choose_file(ctx);
         }
@@ -627,6 +655,9 @@ impl App {
         }
         if pressed(&COMPARE) {
             self.show_compare();
+        }
+        if has_table && pressed(&NESTED) {
+            self.nested = !self.nested;
         }
         if has_table {
             if pressed(&SAVE_AS) {
@@ -800,14 +831,22 @@ impl App {
                     ui.close();
                 }
                 ui.separator();
+                let text = if self.nested {
+                    "Close all nested elements"
+                } else {
+                    "Open all nested elements in the rows"
+                };
+                if item(ui, has_table, text, &NESTED) {
+                    self.nested = !self.nested;
+                }
+                ui.separator();
                 for (theme, name) in [
                     (ThemePreference::System, "Theme of the system"),
                     (ThemePreference::Light, "Light theme"),
                     (ThemePreference::Dark, "Dark theme"),
                 ] {
                     if ui.selectable_label(self.theme == theme, name).clicked() {
-                        self.theme = theme;
-                        ui.ctx().set_theme(theme);
+                        self.set_theme(ui.ctx(), theme);
                         ui.close();
                     }
                 }
@@ -849,9 +888,8 @@ impl App {
                 }
             });
             ui.menu_button("Help", |ui| {
-                if ui.button("About").clicked() {
+                if item(ui, true, "About and updates", &ABOUT) {
                     self.dialog = Some(Dialog::About);
-                    ui.close();
                 }
             });
             chrome::bar(ui, &self.title);
@@ -982,6 +1020,7 @@ impl App {
             table,
             edits: &mut document.edits,
             offset: level.place.offset,
+            nested: self.nested,
             keys,
         };
         let opened = egui::CentralPanel::no_frame()
@@ -997,6 +1036,7 @@ impl App {
         let mut then = None;
         let mut answer = None;
         let mut show = None;
+        let mut restart = None;
         let columns = match (&self.dialog, &self.document) {
             (Some(Dialog::Tool(_)), Some(d)) => d.levels[d.current].grid.column_names(),
             _ => Vec::new(),
@@ -1109,12 +1149,32 @@ impl App {
                         None => "Development build".to_owned(),
                     });
                     ui.add_space(6.0);
-                    ui.label("Opens and compares very large files. Created by Javad Mazyar.");
-                    ui.hyperlink("https://github.com/jmazyar/XML-Editor");
-                    ui.add_space(6.0);
-                    ui.button("Close").clicked()
+                    ui.label("Opens, edits, and compares very large files.");
+                    ui.hyperlink(env!("CARGO_PKG_REPOSITORY"));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label("Built with");
+                        ui.colored_label(HEART, "❤");
+                        ui.label("by Javad Mazyar");
+                    });
+                    ui.add_space(4.0);
+                    // They need two lines.
+                    ui.horizontal_wrapped(|ui| {
+                        for (left, right, color, page) in BADGES {
+                            badge(ui, left, right, color, page);
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    restart = self.update.show(ui);
+                    ui.add_space(8.0);
+                    let close = egui::Button::new("Close");
+                    ui.add_enabled(!self.update.installing(), close).clicked()
                 });
-                shown.inner || shown.should_close()
+                let close = shown.inner || shown.should_close();
+                restart.is_some() || (close && !self.update.installing())
             }
         };
         if close {
@@ -1122,6 +1182,9 @@ impl App {
         }
         if let Some(offset) = show {
             self.show_position(offset);
+        }
+        if let Some(app) = restart {
+            self.leave(ctx, Leave::Restart(app));
         }
         match answer {
             Some((_, Answer::Find(wanted))) => {
@@ -1136,6 +1199,75 @@ impl App {
             Some((false, leave)) => self.leave_now(ctx, leave),
             None => {}
         }
+    }
+}
+
+const HEART: egui::Color32 = egui::Color32::from_rgb(0xE2, 0x4A, 0x5A);
+
+/// What About links to: two words, the color of the second one, and the page.
+const BADGES: [(&str, &str, egui::Color32, &str); 4] = [
+    (
+        "built with",
+        "Rust",
+        egui::Color32::from_rgb(0xCE, 0x42, 0x2B),
+        "https://www.rust-lang.org/",
+    ),
+    (
+        "built with",
+        "egui",
+        egui::Color32::from_rgb(0x4B, 0x6E, 0xAF),
+        "https://www.egui.rs/",
+    ),
+    (
+        "❤",
+        "Sponsor",
+        egui::Color32::from_rgb(0xC8, 0x33, 0x8A),
+        "https://github.com/sponsors/jmazyar",
+    ),
+    (
+        "donate with",
+        "PayPal",
+        egui::Color32::from_rgb(0x00, 0x30, 0x87),
+        "https://paypal.me/JMazyar",
+    ),
+];
+
+/// A small label in two colors, which opens a page in the browser.
+fn badge(ui: &mut Ui, left: &str, right: &str, color: egui::Color32, page: &str) {
+    const SPACE: f32 = 6.0;
+    let white = egui::Color32::WHITE;
+    let lay_out = |ui: &Ui, text: &str| {
+        let font = egui::FontId::proportional(11.5);
+        ui.painter().layout_no_wrap(text.to_owned(), font, white)
+    };
+    let (first, second) = (lay_out(ui, left), lay_out(ui, right));
+    let middle = first.size().x + 2.0 * SPACE;
+    let size = egui::vec2(middle + second.size().x + 2.0 * SPACE, 20.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 4.0, color);
+    let mut dark = rect;
+    dark.max.x = rect.min.x + middle;
+    let corners = egui::CornerRadius {
+        nw: 4,
+        sw: 4,
+        ne: 0,
+        se: 0,
+    };
+    painter.rect_filled(dark, corners, egui::Color32::from_gray(0x50));
+    for (x, text) in [(dark.min.x, first), (dark.max.x, second)] {
+        let y = rect.center().y - text.size().y / 2.0;
+        painter.galley(egui::pos2(x + SPACE, y), text, white);
+    }
+    if response.has_focus() {
+        let stroke = ui.visuals().selection.stroke;
+        painter.rect_stroke(rect, 4.0, stroke, egui::StrokeKind::Outside);
+    }
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(page);
+    if response.clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(page));
     }
 }
 
@@ -1172,11 +1304,7 @@ fn status(ui: &mut Ui, table: &Table, notice: Option<&str>, size: u64, path: &Pa
         ui.colored_label(ui.visuals().warn_fg_color, notice);
     }
     ui.separator();
-    ui.label(match size {
-        0..1_000_000 => format!("{:.1} KB", size as f64 / 1e3),
-        1_000_000..1_000_000_000 => format!("{:.1} MB", size as f64 / 1e6),
-        _ => format!("{:.2} GB", size as f64 / 1e9),
-    });
+    ui.label(file_size(size));
     ui.separator();
     ui.add(egui::Label::new(path.display().to_string()).truncate());
 }
@@ -1184,7 +1312,8 @@ fn status(ui: &mut Ui, table: &Table, notice: Option<&str>, size: u64, path: &Pa
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let busy = self.job.is_some() || self.checking.is_some();
+        let working = self.job.is_some() || self.checking.is_some();
+        let busy = working || self.update.installing();
         if ctx.input(|i| i.viewport().close_requested()) && !self.leaving {
             let unsaved = self.document.as_ref().is_some_and(Document::unsaved);
             if busy || unsaved || self.compare.unsaved() {

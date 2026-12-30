@@ -285,10 +285,33 @@ impl Table {
 
 /// Reads the elements in `bytes`, which start at `base` in the file.
 pub fn parse(encoding: Encoding, base: u64, bytes: &[u8]) -> Vec<Row> {
+    parse_some(encoding, base, bytes, false)
+}
+
+/// Reads the element at the start of `bytes`, and nothing after it.
+pub fn element(encoding: Encoding, base: u64, bytes: &[u8]) -> Option<Row> {
+    parse_some(encoding, base, bytes, true).pop()
+}
+
+/// Reads the elements inside of the one at the start of `bytes`.
+pub fn children(encoding: Encoding, base: u64, bytes: &[u8]) -> Vec<Row> {
+    let mut start = None;
+    let _ = Scanner::new(base).feed(bytes, |token| {
+        start = (token.kind == Kind::Open).then_some(token.end);
+        ControlFlow::Break(())
+    });
+    match start {
+        Some(start) => parse(encoding, start, &bytes[(start - base) as usize..]),
+        None => Vec::new(),
+    }
+}
+
+fn parse_some(encoding: Encoding, base: u64, bytes: &[u8], only_one: bool) -> Vec<Row> {
     let mut parser = Parser {
         encoding,
         base,
         bytes,
+        only_one,
         text_from: 0,
         depth: 0,
         row: None,
@@ -334,6 +357,8 @@ struct Parser<'a> {
     encoding: Encoding,
     base: u64,
     bytes: &'a [u8],
+    /// Stop after the first row.
+    only_one: bool,
     /// Where the last token ended.
     text_from: usize,
     depth: u64,
@@ -444,7 +469,12 @@ impl Parser<'_> {
         match self.depth {
             // The end of the table itself.
             0 => return ControlFlow::Break(()),
-            1 => self.finish_row(Some(range)),
+            1 => {
+                self.finish_row(Some(range));
+                if self.only_one {
+                    return ControlFlow::Break(());
+                }
+            }
             2 => self.finish_child(Some(range)),
             _ => {}
         }

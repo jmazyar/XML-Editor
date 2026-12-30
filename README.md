@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <img alt="An XML file shown as a table" src="docs/screenshots/table.png" width="900">
+  <img alt="Countries as a table, with their cities and states as tables inside of the rows" src="docs/screenshots/table.png" width="900">
 </p>
 
 > [!NOTE]
@@ -32,6 +32,7 @@
 
 - [Features](#features)
 - [Download](#download)
+- [Updating](#updating)
 - [Opening a file](#opening-a-file)
 - [Working with tables](#working-with-tables)
 - [Editing and saving](#editing-and-saving)
@@ -45,11 +46,12 @@
 
 - **Made for huge files.** A file is never loaded whole, so there is no fixed size limit. Files of 20 GB, 100 GB, or more need little memory, and time that depends on the disk. The first rows appear while the rest is still being read.
 - **XML as tables.** Each record is a row. Its attributes and elements are the columns.
-- **Tables inside tables.** Open a nested element as a table of its own, as deep as the file goes.
+- **Tables inside tables.** Open nested elements right in their row, or as a table of their own, as deep as the file goes.
 - **Editing with undo.** Change values, and add, copy, or delete rows. Changes are marked in color until you save.
 - **Safe saving.** The new file is written completely before it replaces the old one.
 - **Tools for whole tables.** Find and replace, sort, filter, remove duplicates, rename or add columns, split and join files, and export to CSV or JSON, all without loading the file.
 - **Fast comparison** of two files of any size: XML, text, CSV, JSON, logs, and more. Copy differences from one file to the other, or edit them.
+- **Updates only when you ask.** **Help → About** checks for a newer build and installs it with one click.
 - **Portable.** No installer, no settings folder, and no list of recent files.
 - Light and dark themes that follow your system, or a fixed choice.
 
@@ -69,16 +71,26 @@ The links always give the newest files. If one does not work, the [newest releas
 - **Linux:** extract the archive and run `./xml-editor`.
 - **macOS:** extract the ZIP file. The first time, Control-click the app and choose **Open**.
 
+## Updating
+
+Choose **Help → About**, then **Check for updates**. If there is a newer build, **Update** downloads it, checks that it arrived complete, and puts it in place of the app. **Restart now** opens the new one with the same file, and asks first if there are unsaved changes.
+
+- The app never goes online by itself, only when you choose one of these buttons or open a link.
+- The folder of the app must be writable.
+- The check uses `curl`, which is part of Windows, macOS, and most Linux systems. Without it, download the new file from the table above.
+
 ## Opening a file
 
-Choose **File → Open**, or drop a file on the window. You can also start the app with the path of a file.
+Choose **File → Open**, or drop a file on the window. You can also start the app with the path of a file. To always start in one theme, use a shortcut with `--light` or `--dark` before it.
 
 The app looks for the main table of the file and shows it at once. The bar at the bottom counts the rows while it reads the rest. You can scroll and open rows in the meantime.
 
 ## Working with tables
 
 - **Columns:** `name` is an element, `@name` an attribute of the row, `name/@attribute` an attribute of an element in the row, and `#text` the row's own text. New columns are added when you reach rows that have them. Drag the edge of a column's name to change its width.
-- **Nested elements** are shown as **▶** with the number of elements inside. Double-click one to open it as a table. **▶ 3 ×** means that the row has three elements of that name.
+- **Nested elements** are shown as a small **+** box with the number of elements inside. **3 ×** means that the row has three elements of that name.
+- **Open them in the row** with a click on the box, or with **Space**. **View → Open all nested elements in the rows** does it for the whole table, at every level. Each element shows up to 50 rows in place.
+- **Open one as a table** with a double-click beside the box, or with **Enter**. This is also the way to edit what is inside.
 - **The path** above the table shows where you are, such as `shop › orders › order`. Click any part of it to go there.
 - **Any row** opens as a table with a double-click on its **Element** column.
 - **Copy** the selected value with **Ctrl+C**, or from the menu of the right mouse button.
@@ -167,6 +179,9 @@ On macOS, use **Cmd** instead of **Ctrl**, and **Option** instead of **Alt**.
 | **Ctrl+Shift+D** | Duplicate the row |
 | **Ctrl+Delete** | Delete the row, or bring it back |
 | **F5** | Read the file again |
+| **F1** | About, and updates |
+| **Space** | Open or close the selected element in its row |
+| **Ctrl+E** | Open or close all nested elements in the rows |
 | **Enter** | Open the selected element as a table |
 | **Alt+Up** | Go to the outer table |
 | Arrows, **Page Up**, **Page Down**, **Home**, **End** | Move through the rows |

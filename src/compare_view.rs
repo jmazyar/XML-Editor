@@ -2,7 +2,7 @@
 //! both files side by side. Differences can be taken over from one file to the
 //! other, or edited.
 
-use crate::scroll::{BAR, Scroll, grouped, row_after_keys};
+use crate::scroll::{BAR, Scroll, file_size, grouped, row_after_keys};
 use eframe::egui;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align2, Color32, FontId, Key, Rect, Sense, Ui, pos2};
@@ -403,11 +403,8 @@ impl CompareView {
                     1 => "1 difference".into(),
                     n => format!("{} differences", grouped(n)),
                 };
-                let gigabytes = comparison.size as f64 / 1e9;
-                ui.label(format!(
-                    "{what}. Read {gigabytes:.2} GB in {:.1} s.",
-                    took.as_secs_f64()
-                ));
+                let size = file_size(comparison.size);
+                ui.label(format!("{what}. Read {size} in {:.1} s.", took.as_secs_f64()));
             }
         }
         if count > listed as u64 {

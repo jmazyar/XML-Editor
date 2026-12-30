@@ -150,18 +150,33 @@ jobs:
               target/debug/xml-editor "$@" & app=$!
               sleep 15
               kill -0 $app || { echo "::error::The app ended by itself."; exit 1; }
+              window=$(xdotool search --onlyvisible --name "XML Editor" | tail -n 1)
+              if [[ -n "${KEYS:-}" && -n "$window" ]]; then
+                import -window root before.png
+                xdotool windowfocus "$window"
+                sleep 1
+                xdotool key --delay 150 $KEYS
+                sleep 3
+                import -window root after.png
+                if [[ "$(compare -metric AE before.png after.png null: 2>&1)" == 0* ]]; then
+                  echo "::warning::The keys for the picture $NAME did nothing."
+                fi
+              fi
               import -window root "pictures/$NAME.png"
               # Only the window, for the README.
-              window=$(xdotool search --onlyvisible --name "XML Editor" | tail -n 1)
               import -window "${window:-none}" "pictures/readme/$NAME.png" \
                 || echo "::warning::There is no README screenshot of $NAME."
               kill $app' _ "$@"
           }
-          picture table assets/tests/orders.xml
+          # With the elements inside of the rows open.
+          KEYS=ctrl+e picture table --light assets/tests/countries.xml
+          picture closed --light assets/tests/countries.xml
+          KEYS=ctrl+e picture dark --dark assets/tests/countries.xml
+          KEYS=F1 picture about --light assets/tests/countries.xml
           # The names must open, and be readable in the picture.
           cp assets/tests/orders.xml 'Größe Übersicht 订单 заказы.xml'
           picture names 'Größe Übersicht 订单 заказы.xml'
-          picture compare --compare assets/tests/orders.xml assets/tests/orders-edited.xml
+          picture compare --light --compare assets/tests/orders.xml assets/tests/orders-edited.xml
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -263,6 +278,8 @@ jobs:
     timeout-minutes: 60
     env:
       XML_EDITOR_BUILD_DATE: ${{ needs.plan.outputs.date }}
+      # Only for the update check, which looks for a higher one.
+      XML_EDITOR_BUILD_NUMBER: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -371,6 +388,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          BUILD_DATE: ${{ needs.plan.outputs.date }}
         run: |
           # GitHub does not let a workflow create a tag for a commit whose workflow files differ
           # from the default branch, as when they are changed while this run builds.
@@ -381,7 +399,9 @@ jobs:
             echo "::error::The workflow files on $default ($changed) changed after ${GITHUB_SHA::7}. Start Build/Release again from the newest commit."
             exit 1
           fi
-          (cd dist && sha256sum -- * > SHA256SUMS.txt)
+          (cd dist && sha256sum -- * > "$RUNNER_TEMP/sums" && mv "$RUNNER_TEMP/sums" SHA256SUMS.txt)
+          # What the update check of the app reads.
+          { echo "build $GITHUB_RUN_NUMBER"; echo "date $BUILD_DATE"; cat dist/SHA256SUMS.txt; } > dist/build.txt
           notes="$RUNNER_TEMP/release-notes.md"
           .github/scripts/release-notes.sh "$GH_REPO" dist > "$notes"
 

@@ -1,0 +1,771 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Areas are in square kilometers. -->
+<world>
+  <countries>
+    <country code="AT">
+      <name>Austria</name>
+      <native>Österreich</native>
+      <capital>Vienna</capital>
+      <cities>
+        <city>Vienna</city>
+        <city>Graz</city>
+        <city>Linz</city>
+        <city>Salzburg</city>
+      </cities>
+      <states>
+        <state code="1">
+          <name>Burgenland</name>
+          <capital>Eisenstadt</capital>
+          <area>3965</area>
+        </state>
+        <state code="2">
+          <name>Carinthia</name>
+          <capital>Klagenfurt</capital>
+          <area>9537</area>
+        </state>
+        <state code="3">
+          <name>Lower Austria</name>
+          <capital>St. Pölten</capital>
+          <area>19180</area>
+        </state>
+        <state code="4">
+          <name>Upper Austria</name>
+          <capital>Linz</capital>
+          <area>11983</area>
+          <cities>
+            <city>Linz</city>
+            <city>Wels</city>
+            <city>Steyr</city>
+          </cities>
+        </state>
+        <state code="5">
+          <name>Salzburg</name>
+          <capital>Salzburg</capital>
+          <area>7155</area>
+        </state>
+        <state code="6">
+          <name>Styria</name>
+          <capital>Graz</capital>
+          <area>16399</area>
+        </state>
+        <state code="7">
+          <name>Tyrol</name>
+          <capital>Innsbruck</capital>
+          <area>12648</area>
+        </state>
+        <state code="8">
+          <name>Vorarlberg</name>
+          <capital>Bregenz</capital>
+          <area>2602</area>
+        </state>
+        <state code="9">
+          <name>Vienna</name>
+          <capital>Vienna</capital>
+          <area>415</area>
+        </state>
+      </states>
+      <languages>
+        <language>German</language>
+      </languages>
+      <currency>Euro</currency>
+      <calling-code>+43</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="BR">
+      <name>Brazil</name>
+      <native>Brasil</native>
+      <capital>Brasília</capital>
+      <cities>
+        <city>São Paulo</city>
+        <city>Rio de Janeiro</city>
+        <city>Brasília</city>
+      </cities>
+      <languages>
+        <language>Portuguese</language>
+      </languages>
+      <currency>Brazilian real</currency>
+      <calling-code>+55</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="CA">
+      <name>Canada</name>
+      <native>Canada</native>
+      <capital>Ottawa</capital>
+      <cities>
+        <city>Toronto</city>
+        <city>Montreal</city>
+        <city>Calgary</city>
+        <city>Ottawa</city>
+      </cities>
+      <languages>
+        <language>English</language>
+        <language>French</language>
+      </languages>
+      <currency>Canadian dollar</currency>
+      <calling-code>+1</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="CZ">
+      <name>Czechia</name>
+      <native>Česko</native>
+      <capital>Prague</capital>
+      <cities>
+        <city>Prague</city>
+        <city>Brno</city>
+        <city>Ostrava</city>
+      </cities>
+      <languages>
+        <language>Czech</language>
+      </languages>
+      <currency>Czech koruna</currency>
+      <calling-code>+420</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="DK">
+      <name>Denmark</name>
+      <native>Danmark</native>
+      <capital>Copenhagen</capital>
+      <cities>
+        <city>Copenhagen</city>
+        <city>Aarhus</city>
+        <city>Odense</city>
+      </cities>
+      <languages>
+        <language>Danish</language>
+      </languages>
+      <currency>Danish krone</currency>
+      <calling-code>+45</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="EG">
+      <name>Egypt</name>
+      <native>مصر</native>
+      <capital>Cairo</capital>
+      <cities>
+        <city>Cairo</city>
+        <city>Alexandria</city>
+        <city>Giza</city>
+      </cities>
+      <languages>
+        <language>Arabic</language>
+      </languages>
+      <currency>Egyptian pound</currency>
+      <calling-code>+20</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="FI">
+      <name>Finland</name>
+      <native>Suomi</native>
+      <capital>Helsinki</capital>
+      <cities>
+        <city>Helsinki</city>
+        <city>Espoo</city>
+        <city>Tampere</city>
+      </cities>
+      <languages>
+        <language>Finnish</language>
+        <language>Swedish</language>
+      </languages>
+      <currency>Euro</currency>
+      <calling-code>+358</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="FR">
+      <name>France</name>
+      <native>France</native>
+      <capital>Paris</capital>
+      <cities>
+        <city>Paris</city>
+        <city>Marseille</city>
+        <city>Lyon</city>
+        <city>Toulouse</city>
+      </cities>
+      <languages>
+        <language>French</language>
+      </languages>
+      <currency>Euro</currency>
+      <calling-code>+33</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="DE">
+      <name>Germany</name>
+      <native>Deutschland</native>
+      <capital>Berlin</capital>
+      <cities>
+        <city>Berlin</city>
+        <city>Hamburg</city>
+        <city>Munich</city>
+        <city>Cologne</city>
+        <city>Frankfurt</city>
+      </cities>
+      <states>
+        <state code="BW">
+          <name>Baden-Württemberg</name>
+          <capital>Stuttgart</capital>
+          <area>35748</area>
+          <cities>
+            <city>Stuttgart</city>
+            <city>Mannheim</city>
+            <city>Karlsruhe</city>
+            <city>Freiburg</city>
+            <city>Heidelberg</city>
+          </cities>
+        </state>
+        <state code="BY">
+          <name>Bavaria</name>
+          <capital>Munich</capital>
+          <area>70542</area>
+          <cities>
+            <city>Munich</city>
+            <city>Nuremberg</city>
+            <city>Augsburg</city>
+            <city>Regensburg</city>
+          </cities>
+        </state>
+        <state code="BE">
+          <name>Berlin</name>
+          <capital>Berlin</capital>
+          <area>891</area>
+        </state>
+        <state code="BB">
+          <name>Brandenburg</name>
+          <capital>Potsdam</capital>
+          <area>29654</area>
+        </state>
+        <state code="HB">
+          <name>Bremen</name>
+          <capital>Bremen</capital>
+          <area>419</area>
+        </state>
+        <state code="HH">
+          <name>Hamburg</name>
+          <capital>Hamburg</capital>
+          <area>755</area>
+        </state>
+        <state code="HE">
+          <name>Hesse</name>
+          <capital>Wiesbaden</capital>
+          <area>21116</area>
+          <cities>
+            <city>Frankfurt</city>
+            <city>Wiesbaden</city>
+            <city>Kassel</city>
+            <city>Darmstadt</city>
+          </cities>
+        </state>
+        <state code="MV">
+          <name>Mecklenburg-Western Pomerania</name>
+          <capital>Schwerin</capital>
+          <area>23295</area>
+        </state>
+        <state code="NI">
+          <name>Lower Saxony</name>
+          <capital>Hanover</capital>
+          <area>47710</area>
+          <cities>
+            <city>Hanover</city>
+            <city>Braunschweig</city>
+            <city>Oldenburg</city>
+            <city>Osnabrück</city>
+          </cities>
+        </state>
+        <state code="NW">
+          <name>North Rhine-Westphalia</name>
+          <capital>Düsseldorf</capital>
+          <area>34112</area>
+          <cities>
+            <city>Cologne</city>
+            <city>Düsseldorf</city>
+            <city>Dortmund</city>
+            <city>Essen</city>
+            <city>Duisburg</city>
+          </cities>
+        </state>
+        <state code="RP">
+          <name>Rhineland-Palatinate</name>
+          <capital>Mainz</capital>
+          <area>19858</area>
+          <cities>
+            <city>Mainz</city>
+            <city>Ludwigshafen</city>
+            <city>Koblenz</city>
+            <city>Trier</city>
+          </cities>
+        </state>
+        <state code="SL">
+          <name>Saarland</name>
+          <capital>Saarbrücken</capital>
+          <area>2571</area>
+        </state>
+        <state code="SN">
+          <name>Saxony</name>
+          <capital>Dresden</capital>
+          <area>18450</area>
+          <cities>
+            <city>Leipzig</city>
+            <city>Dresden</city>
+            <city>Chemnitz</city>
+          </cities>
+        </state>
+        <state code="ST">
+          <name>Saxony-Anhalt</name>
+          <capital>Magdeburg</capital>
+          <area>20459</area>
+        </state>
+        <state code="SH">
+          <name>Schleswig-Holstein</name>
+          <capital>Kiel</capital>
+          <area>15804</area>
+          <cities>
+            <city>Kiel</city>
+            <city>Lübeck</city>
+            <city>Flensburg</city>
+          </cities>
+        </state>
+        <state code="TH">
+          <name>Thuringia</name>
+          <capital>Erfurt</capital>
+          <area>16202</area>
+          <cities>
+            <city>Erfurt</city>
+            <city>Jena</city>
+            <city>Gera</city>
+            <city>Weimar</city>
+          </cities>
+        </state>
+      </states>
+      <languages>
+        <language>German</language>
+      </languages>
+      <currency>Euro</currency>
+      <calling-code>+49</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="GR">
+      <name>Greece</name>
+      <native>Ελλάδα</native>
+      <capital>Athens</capital>
+      <cities>
+        <city>Athens</city>
+        <city>Thessaloniki</city>
+        <city>Patras</city>
+      </cities>
+      <languages>
+        <language>Greek</language>
+      </languages>
+      <currency>Euro</currency>
+      <calling-code>+30</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="IS">
+      <name>Iceland</name>
+      <native>Ísland</native>
+      <capital>Reykjavík</capital>
+      <cities>
+        <city>Reykjavík</city>
+        <city>Kópavogur</city>
+      </cities>
+      <languages>
+        <language>Icelandic</language>
+      </languages>
+      <currency>Icelandic króna</currency>
+      <calling-code>+354</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="IE">
+      <name>Ireland</name>
+      <native>Éire</native>
+      <capital>Dublin</capital>
+      <cities>
+        <city>Dublin</city>
+        <city>Cork</city>
+        <city>Limerick</city>
+      </cities>
+      <languages>
+        <language>Irish</language>
+        <language>English</language>
+      </languages>
+      <currency>Euro</currency>
+      <calling-code>+353</calling-code>
+      <drives-on>left</drives-on>
+    </country>
+    <country code="IT">
+      <name>Italy</name>
+      <native>Italia</native>
+      <capital>Rome</capital>
+      <cities>
+        <city>Rome</city>
+        <city>Milan</city>
+        <city>Naples</city>
+        <city>Turin</city>
+      </cities>
+      <languages>
+        <language>Italian</language>
+      </languages>
+      <currency>Euro</currency>
+      <calling-code>+39</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="JP">
+      <name>Japan</name>
+      <native>日本</native>
+      <capital>Tokyo</capital>
+      <cities>
+        <city>Tokyo</city>
+        <city>Yokohama</city>
+        <city>Osaka</city>
+        <city>Nagoya</city>
+      </cities>
+      <languages>
+        <language>Japanese</language>
+      </languages>
+      <currency>Japanese yen</currency>
+      <calling-code>+81</calling-code>
+      <drives-on>left</drives-on>
+    </country>
+    <country code="KE">
+      <name>Kenya</name>
+      <native>Kenya</native>
+      <capital>Nairobi</capital>
+      <cities>
+        <city>Nairobi</city>
+        <city>Mombasa</city>
+        <city>Kisumu</city>
+      </cities>
+      <languages>
+        <language>Swahili</language>
+        <language>English</language>
+      </languages>
+      <currency>Kenyan shilling</currency>
+      <calling-code>+254</calling-code>
+      <drives-on>left</drives-on>
+    </country>
+    <country code="MX">
+      <name>Mexico</name>
+      <native>México</native>
+      <capital>Mexico City</capital>
+      <cities>
+        <city>Mexico City</city>
+        <city>Tijuana</city>
+        <city>Monterrey</city>
+      </cities>
+      <languages>
+        <language>Spanish</language>
+      </languages>
+      <currency>Mexican peso</currency>
+      <calling-code>+52</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="NL">
+      <name>Netherlands</name>
+      <native>Nederland</native>
+      <capital>Amsterdam</capital>
+      <cities>
+        <city>Amsterdam</city>
+        <city>Rotterdam</city>
+        <city>The Hague</city>
+        <city>Utrecht</city>
+      </cities>
+      <languages>
+        <language>Dutch</language>
+      </languages>
+      <currency>Euro</currency>
+      <calling-code>+31</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="NZ">
+      <name>New Zealand</name>
+      <native>New Zealand</native>
+      <capital>Wellington</capital>
+      <cities>
+        <city>Auckland</city>
+        <city>Christchurch</city>
+        <city>Wellington</city>
+      </cities>
+      <languages>
+        <language>English</language>
+        <language>Māori</language>
+      </languages>
+      <currency>New Zealand dollar</currency>
+      <calling-code>+64</calling-code>
+      <drives-on>left</drives-on>
+    </country>
+    <country code="NO">
+      <name>Norway</name>
+      <native>Norge</native>
+      <capital>Oslo</capital>
+      <cities>
+        <city>Oslo</city>
+        <city>Bergen</city>
+        <city>Trondheim</city>
+      </cities>
+      <languages>
+        <language>Norwegian</language>
+      </languages>
+      <currency>Norwegian krone</currency>
+      <calling-code>+47</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="PL">
+      <name>Poland</name>
+      <native>Polska</native>
+      <capital>Warsaw</capital>
+      <cities>
+        <city>Warsaw</city>
+        <city>Kraków</city>
+        <city>Wrocław</city>
+        <city>Łódź</city>
+      </cities>
+      <languages>
+        <language>Polish</language>
+      </languages>
+      <currency>Polish złoty</currency>
+      <calling-code>+48</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="PT">
+      <name>Portugal</name>
+      <native>Portugal</native>
+      <capital>Lisbon</capital>
+      <cities>
+        <city>Lisbon</city>
+        <city>Porto</city>
+        <city>Braga</city>
+      </cities>
+      <languages>
+        <language>Portuguese</language>
+      </languages>
+      <currency>Euro</currency>
+      <calling-code>+351</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="KR">
+      <name>South Korea</name>
+      <native>대한민국</native>
+      <capital>Seoul</capital>
+      <cities>
+        <city>Seoul</city>
+        <city>Busan</city>
+        <city>Incheon</city>
+      </cities>
+      <languages>
+        <language>Korean</language>
+      </languages>
+      <currency>South Korean won</currency>
+      <calling-code>+82</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="ES">
+      <name>Spain</name>
+      <native>España</native>
+      <capital>Madrid</capital>
+      <cities>
+        <city>Madrid</city>
+        <city>Barcelona</city>
+        <city>Valencia</city>
+        <city>Seville</city>
+      </cities>
+      <languages>
+        <language>Spanish</language>
+      </languages>
+      <currency>Euro</currency>
+      <calling-code>+34</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="SE">
+      <name>Sweden</name>
+      <native>Sverige</native>
+      <capital>Stockholm</capital>
+      <cities>
+        <city>Stockholm</city>
+        <city>Gothenburg</city>
+        <city>Malmö</city>
+      </cities>
+      <languages>
+        <language>Swedish</language>
+      </languages>
+      <currency>Swedish krona</currency>
+      <calling-code>+46</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="CH">
+      <name>Switzerland</name>
+      <native>Schweiz</native>
+      <capital>Bern</capital>
+      <cities>
+        <city>Zurich</city>
+        <city>Geneva</city>
+        <city>Basel</city>
+        <city>Lausanne</city>
+        <city>Bern</city>
+      </cities>
+      <states>
+        <state code="ZH">
+          <name>Zurich</name>
+          <capital>Zurich</capital>
+          <area>1729</area>
+        </state>
+        <state code="BE">
+          <name>Bern</name>
+          <capital>Bern</capital>
+          <area>5959</area>
+          <cities>
+            <city>Bern</city>
+            <city>Biel/Bienne</city>
+            <city>Thun</city>
+          </cities>
+        </state>
+        <state code="LU">
+          <name>Lucerne</name>
+          <capital>Lucerne</capital>
+          <area>1494</area>
+        </state>
+        <state code="UR">
+          <name>Uri</name>
+          <capital>Altdorf</capital>
+          <area>1077</area>
+        </state>
+        <state code="SZ">
+          <name>Schwyz</name>
+          <capital>Schwyz</capital>
+          <area>908</area>
+        </state>
+        <state code="OW">
+          <name>Obwalden</name>
+          <capital>Sarnen</capital>
+          <area>491</area>
+        </state>
+        <state code="NW">
+          <name>Nidwalden</name>
+          <capital>Stans</capital>
+          <area>276</area>
+        </state>
+        <state code="GL">
+          <name>Glarus</name>
+          <capital>Glarus</capital>
+          <area>685</area>
+        </state>
+        <state code="ZG">
+          <name>Zug</name>
+          <capital>Zug</capital>
+          <area>239</area>
+        </state>
+        <state code="FR">
+          <name>Fribourg</name>
+          <capital>Fribourg</capital>
+          <area>1671</area>
+        </state>
+        <state code="SO">
+          <name>Solothurn</name>
+          <capital>Solothurn</capital>
+          <area>790</area>
+        </state>
+        <state code="BS">
+          <name>Basel-Stadt</name>
+          <capital>Basel</capital>
+          <area>37</area>
+        </state>
+        <state code="BL">
+          <name>Basel-Landschaft</name>
+          <capital>Liestal</capital>
+          <area>518</area>
+        </state>
+        <state code="SH">
+          <name>Schaffhausen</name>
+          <capital>Schaffhausen</capital>
+          <area>298</area>
+        </state>
+        <state code="AR">
+          <name>Appenzell Ausserrhoden</name>
+          <capital>Herisau</capital>
+          <area>243</area>
+        </state>
+        <state code="AI">
+          <name>Appenzell Innerrhoden</name>
+          <capital>Appenzell</capital>
+          <area>172</area>
+        </state>
+        <state code="SG">
+          <name>St. Gallen</name>
+          <capital>St. Gallen</capital>
+          <area>2031</area>
+        </state>
+        <state code="GR">
+          <name>Grisons</name>
+          <capital>Chur</capital>
+          <area>7105</area>
+        </state>
+        <state code="AG">
+          <name>Aargau</name>
+          <capital>Aarau</capital>
+          <area>1404</area>
+        </state>
+        <state code="TG">
+          <name>Thurgau</name>
+          <capital>Frauenfeld</capital>
+          <area>992</area>
+        </state>
+        <state code="TI">
+          <name>Ticino</name>
+          <capital>Bellinzona</capital>
+          <area>2812</area>
+          <cities>
+            <city>Lugano</city>
+            <city>Bellinzona</city>
+            <city>Locarno</city>
+          </cities>
+        </state>
+        <state code="VD">
+          <name>Vaud</name>
+          <capital>Lausanne</capital>
+          <area>3212</area>
+        </state>
+        <state code="VS">
+          <name>Valais</name>
+          <capital>Sion</capital>
+          <area>5224</area>
+        </state>
+        <state code="NE">
+          <name>Neuchâtel</name>
+          <capital>Neuchâtel</capital>
+          <area>802</area>
+        </state>
+        <state code="GE">
+          <name>Geneva</name>
+          <capital>Geneva</capital>
+          <area>282</area>
+        </state>
+        <state code="JU">
+          <name>Jura</name>
+          <capital>Delémont</capital>
+          <area>839</area>
+        </state>
+      </states>
+      <languages>
+        <language>German</language>
+        <language>French</language>
+        <language>Italian</language>
+        <language>Romansh</language>
+      </languages>
+      <currency>Swiss franc</currency>
+      <calling-code>+41</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+    <country code="TR">
+      <name>Türkiye</name>
+      <native>Türkiye</native>
+      <capital>Ankara</capital>
+      <cities>
+        <city>Istanbul</city>
+        <city>Ankara</city>
+        <city>İzmir</city>
+      </cities>
+      <languages>
+        <language>Turkish</language>
+      </languages>
+      <currency>Turkish lira</currency>
+      <calling-code>+90</calling-code>
+      <drives-on>right</drives-on>
+    </country>
+  </countries>
+</world>
