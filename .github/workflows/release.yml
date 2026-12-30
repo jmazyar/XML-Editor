@@ -24,7 +24,7 @@ on:
         type: boolean
         default: false
       extra-checks:
-        description: Extra checks. Works on files of up to 20 GB, and tests on macOS too if it is selected. Takes much longer.
+        description: Extra checks. Works on files of up to 20 GB. Takes much longer.
         type: boolean
         default: false
 
@@ -80,13 +80,13 @@ jobs:
             echo "Extra checks: $EXTRA."
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # The tests with Clippy, on macOS only as an extra check.
+  # The tests with Clippy. Not on macOS, because a Mac is not always free.
   check:
     needs: plan
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.macos && inputs.extra-checks && '["ubuntu-24.04", "windows-2025", "macos-latest"]' || '["ubuntu-24.04", "windows-2025"]') }}
+        os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
