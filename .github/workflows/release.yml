@@ -197,7 +197,7 @@ jobs:
         run: |
           cargo fmt --check >/dev/null || echo '::notice::Some files are not formatted. The formatted ones, and Cargo.lock, are attached to this run.'
           cargo fmt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: runner.os == 'Linux' && !cancelled()
         with:
           name: formatted-source
@@ -233,7 +233,7 @@ jobs:
           }
           picture table assets/tests/orders.xml
           picture compare --compare assets/tests/orders.xml assets/tests/orders-edited.xml
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: pictures
@@ -383,7 +383,7 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: release-${{ matrix.name }}
           path: dist/*
@@ -400,7 +400,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           pattern: release-*
           merge-multiple: true
