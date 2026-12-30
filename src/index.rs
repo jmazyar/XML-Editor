@@ -3,9 +3,10 @@
 //! The index holds one position for about every 64 KB of the file, not one for
 //! every row. A 15 GB file needs about 4 MB for it, however many rows it has.
 
+use crate::ahead::Ahead;
 use crate::scan::{Kind, Scanner};
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Seek, SeekFrom};
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -13,8 +14,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The least distance between two checkpoints.
 const SPACING: u64 = 64 * 1024;
-/// How much is read at once.
-const PIECE: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Checkpoint {
@@ -162,9 +161,9 @@ impl Drop for Index {
     }
 }
 
-fn find_rows(mut file: File, offset: u64, shared: &Shared) -> io::Result<()> {
+fn find_rows(file: File, offset: u64, shared: &Shared) -> io::Result<()> {
     let mut scanner = Scanner::new(offset);
-    let mut piece = vec![0; PIECE];
+    let mut file = Ahead::new(file, u64::MAX)?;
     let mut position = offset;
     let mut depth = 0u64;
     let mut rows = 0u64;
@@ -174,12 +173,8 @@ fn find_rows(mut file: File, offset: u64, shared: &Shared) -> io::Result<()> {
         if shared.cancel.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let read = match file.read(&mut piece) {
-            Ok(read) => read,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        };
-        if read == 0 {
+        let piece = file.block()?;
+        if piece.is_empty() {
             let mut found = shared.found();
             found.rows = rows;
             found.end = Some(position);
@@ -187,7 +182,7 @@ fn find_rows(mut file: File, offset: u64, shared: &Shared) -> io::Result<()> {
             return Ok(());
         }
         let mut end = None;
-        let _ = scanner.feed(&piece[..read], |token| {
+        let _ = scanner.feed(piece, |token| {
             if depth == 1
                 && matches!(token.kind, Kind::Open | Kind::Empty)
             {
@@ -212,7 +207,7 @@ fn find_rows(mut file: File, offset: u64, shared: &Shared) -> io::Result<()> {
             }
             ControlFlow::Continue(())
         });
-        position += read as u64;
+        position += piece.len() as u64;
         shared.scanned.store(position, Ordering::Relaxed);
         if !new.is_empty() || end.is_some() {
             let mut found = shared.found();

@@ -4,6 +4,7 @@
 //! Only then does it take the old one's place, in one step. If anything fails
 //! before that, the old file is as it was.
 
+use crate::ahead::Ahead;
 use crate::edits::Edits;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
@@ -213,6 +214,9 @@ fn write(
     Ok(())
 }
 
+/// Larger parts are read on a thread of their own.
+const AHEAD: u64 = 8 * 1024 * 1024;
+
 /// Copies a part of a file. `progress` gets the position in it, and stops the
 /// work by returning false. Returns how much was copied.
 pub(crate) fn copy(
@@ -222,17 +226,33 @@ pub(crate) fn copy(
     progress: &mut dyn FnMut(u64) -> bool,
 ) -> io::Result<u64> {
     let len = range.end - range.start;
-    let mut piece = vec![0; len.min(1024 * 1024) as usize];
     let mut at = range.start;
     file.seek(SeekFrom::Start(at))?;
+    // Not `Interrupted`, which means to try again.
+    let stopped = || io::Error::other("Stopped.");
+    if len > AHEAD {
+        let mut file = Ahead::new(file.try_clone()?, len)?;
+        while at < range.end {
+            let piece = file.block()?;
+            if piece.is_empty() {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            out.write_all(piece)?;
+            at += piece.len() as u64;
+            if !progress(at) {
+                return Err(stopped());
+            }
+        }
+        return Ok(len);
+    }
+    let mut piece = vec![0; len.min(1024 * 1024) as usize];
     while at < range.end {
         let len = (range.end - at).min(piece.len() as u64) as usize;
         file.read_exact(&mut piece[..len])?;
         out.write_all(&piece[..len])?;
         at += len as u64;
         if !progress(at) {
-            // Not `Interrupted`, which means to try again.
-            return Err(io::Error::other("Stopped."));
+            return Err(stopped());
         }
     }
     Ok(len)

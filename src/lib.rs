@@ -10,11 +10,13 @@
 //! and [`convert`] turns UTF-16 into UTF-8. [`path`] finds elements anywhere in a
 //! file, and [`validate`] checks a file against an XSD schema.
 
+mod ahead;
 pub mod check;
 pub mod compare;
 pub mod convert;
 pub mod edits;
 mod export;
+mod fast;
 pub mod find;
 pub mod index;
 mod letters;

@@ -5,7 +5,7 @@
 
 use crate::edits::{Edits, escape, with_value};
 use crate::export;
-use crate::find::{Matcher, leaves};
+use crate::find::{Matcher, leaves_of};
 use crate::rows::{Encoding, attributes_in, decode, encode, name_in, parse, start_of};
 use crate::save::{Saving, Stamp, Temporary, copy};
 use crate::scan::{Kind, Scanner};
@@ -182,9 +182,8 @@ impl Source {
             Tool::Filter { column, test, keep } => self.change(out, progress, count, |row| {
                 let passes = match &test {
                     Test::Matches(matcher) if !matcher.may_match(row) => false,
-                    test => leaves(encoding, row)
+                    test => leaves_of(encoding, row, column.as_deref())
                         .iter()
-                        .filter(|l| column.as_ref().is_none_or(|c| l.column == *c))
                         .any(|l| test.passes(&l.text)),
                 };
                 Ok(if passes == keep { Then::Keep } else { Then::Drop })
@@ -381,9 +380,13 @@ fn fingerprint(bytes: &[u8]) -> u128 {
 
 /// The text of a column of a row, or an empty one.
 pub(crate) fn value_of(encoding: Encoding, row: &[u8], column: &str) -> String {
-    let texts = leaves(encoding, row).into_iter();
-    let texts = texts.filter(|l| l.column == column).map(|l| l.text);
-    texts.collect::<Vec<_>>().join(" ")
+    let mut texts = leaves_of(encoding, row, Some(column)).into_iter().map(|l| l.text);
+    let mut all = texts.next().unwrap_or_default();
+    for text in texts {
+        all.push(' ');
+        all += &text;
+    }
+    all
 }
 
 /// Puts new bytes in some places of a row. The places are in order.
@@ -413,10 +416,8 @@ fn replace(
     }
     let mut changes = Vec::new();
     let mut count = 0;
-    for leaf in leaves(encoding, row) {
-        if column.is_none_or(|c| c == leaf.column)
-            && let Some((text, matches)) = find.replace(&leaf.text, with)
-        {
+    for leaf in leaves_of(encoding, row, column) {
+        if let Some((text, matches)) = find.replace(&leaf.text, with) {
             let text = escape(&text, leaf.is_attribute);
             changes.push((leaf.range, encode(encoding, &text)));
             count += matches;
@@ -547,8 +548,7 @@ fn remove(encoding: Encoding, row: &[u8], column: &str) -> Then {
         }
     }
     if column == "#text" {
-        let texts = leaves(encoding, row).into_iter();
-        let texts = texts.filter(|l| l.column == column);
+        let texts = leaves_of(encoding, row, Some(column)).into_iter();
         changes.extend(texts.map(|l| (l.range, vec![])));
     }
     splice(row, changes)

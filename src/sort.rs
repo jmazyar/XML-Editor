@@ -9,6 +9,7 @@ use crate::stream::Rows;
 use crate::tools::{Counted, value_of};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
+use std::collections::binary_heap::PeekMut;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -261,13 +262,19 @@ impl<'a, 'b> Sorter<'a, 'b> {
             heap.extend(read(run)?);
         }
         let mut done = 0;
-        while let Some(next) = heap.pop() {
+        // The next row of the same run goes to its place, which is often the same.
+        while let Some(mut next) = heap.peek_mut() {
             self.write(&next.row, (done > 0).then_some(between))?;
             done += 8 + next.row.len() as u64;
             if !(self.progress)(done as f64 / len as f64) {
                 return Err(io::Error::other("Stopped."));
             }
-            heap.extend(read(next.run)?);
+            match read(next.run)? {
+                Some(new) => *next = new,
+                None => {
+                    PeekMut::pop(next);
+                }
+            }
         }
         Ok(())
     }

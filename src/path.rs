@@ -1,9 +1,12 @@
 //! Finds elements by their path, written as in XPath: `//order[@id='7']/city`.
 //! The file is read once from start to end, however deep the elements are.
 
-use crate::rows::{Encoding, Place, Value, attributes_in, children, decode, element, name_in};
+use crate::ahead::Ahead;
+use crate::fast::FastSet;
+use crate::rows::{
+    Encoding, Place, decode, decoded, element, encode, name_in, places_in, text_in,
+};
 use crate::scan::{Kind, Scanner, Token};
-use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::ControlFlow;
@@ -15,11 +18,54 @@ const LOOK: usize = 256 * 1024;
 const PIECE: usize = 1024 * 1024;
 /// How many names of the elements in another one are remembered.
 const NAMES: usize = 1000;
+/// How many steps a path has at most. Each is a bit of a number.
+const STEPS: usize = 60;
+
+/// A name to look for, as it is written in the file.
+#[derive(Clone, Debug, PartialEq)]
+struct Name {
+    text: String,
+    bytes: Vec<u8>,
+}
+
+impl Name {
+    fn new(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            bytes: text.as_bytes().to_vec(),
+        }
+    }
+
+    /// Whether `name` is this one, which may leave out the prefix.
+    fn is(&self, name: &[u8]) -> bool {
+        name == self.bytes
+            || (!self.bytes.contains(&b':')
+                && name.strip_suffix(self.bytes.as_slice()).is_some_and(|prefix| {
+                    prefix.iter().position(|&b| b == b':') == prefix.len().checked_sub(1)
+                }))
+    }
+}
+
+/// A value to compare with.
+#[derive(Clone, Debug, PartialEq)]
+struct Wanted {
+    text: String,
+    number: Option<f64>,
+}
+
+impl Wanted {
+    fn new(text: String) -> Self {
+        Self {
+            number: text.trim().parse().ok(),
+            text,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum What {
-    Attribute(String),
-    Child(String),
+    Attribute(Name),
+    Child(Name),
     /// Its own text.
     Text,
 }
@@ -41,7 +87,7 @@ enum Test {
     /// The place among those that passed the tests before, from 1.
     Number(u64),
     Has(What),
-    Is(What, Compare, String),
+    Is(What, Compare, Wanted),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -49,7 +95,7 @@ struct Step {
     /// After `//`: at any depth.
     deep: bool,
     /// None for `*`.
-    name: Option<String>,
+    name: Option<Name>,
     tests: Vec<Test>,
 }
 
@@ -58,7 +104,7 @@ struct Step {
 pub struct Path {
     steps: Vec<Step>,
     /// The attribute at the end, as in `//order/@id`.
-    attribute: Option<String>,
+    attribute: Option<Name>,
     /// After `//` in the middle, as in `//order//@id`: also the attribute of the
     /// element itself, not only of those inside of it.
     own: bool,
@@ -131,12 +177,12 @@ impl<'a> Reader<'a> {
 
     fn what(&mut self) -> Result<What, String> {
         if self.take("@") {
-            return Ok(What::Attribute(self.name()?.to_owned()));
+            return Ok(What::Attribute(Name::new(self.name()?)));
         }
         if self.take("text()") || self.take(".") {
             return Ok(What::Text);
         }
-        Ok(What::Child(self.name()?.to_owned()))
+        Ok(What::Child(Name::new(self.name()?)))
     }
 
     fn test(&mut self) -> Result<Test, String> {
@@ -155,7 +201,7 @@ impl<'a> Reader<'a> {
             if self.take(name) {
                 let what = self.what()?;
                 self.need(",")?;
-                let value = self.value()?;
+                let value = Wanted::new(self.value()?);
                 self.need(")")?;
                 return Ok(Test::Is(what, compare, value));
             }
@@ -170,7 +216,7 @@ impl<'a> Reader<'a> {
             (">", Compare::More),
         ] {
             if self.take(sign) {
-                return Ok(Test::Is(what, compare, self.value()?));
+                return Ok(Test::Is(what, compare, Wanted::new(self.value()?)));
             }
         }
         Ok(Test::Has(what))
@@ -180,7 +226,7 @@ impl<'a> Reader<'a> {
         let name = if self.take("*") {
             None
         } else {
-            Some(self.name()?.to_owned())
+            Some(Name::new(self.name()?))
         };
         let mut tests = Vec::new();
         while self.take("[") {
@@ -223,7 +269,7 @@ impl Path {
                         tests: Vec::new(),
                     });
                 }
-                path.attribute = Some(reader.name()?.to_owned());
+                path.attribute = Some(Name::new(reader.name()?));
                 reader.space();
                 return if reader.rest.is_empty() {
                     Ok(path)
@@ -235,6 +281,9 @@ impl Path {
                 let step = reader.step(deep || !one)?;
                 path.steps.push(step);
             }
+            if path.steps.len() > STEPS {
+                return Err("The path is too long.".into());
+            }
             reader.space();
             if reader.rest.is_empty() {
                 return Ok(path);
@@ -243,17 +292,33 @@ impl Path {
     }
 }
 
-/// `wanted` may leave out the prefix of a name.
-fn is_named(name: &str, wanted: &str) -> bool {
-    name == wanted
-        || (!wanted.contains(':') && name.split_once(':').is_some_and(|(_, own)| own == wanted))
+impl Path {
+    /// The same, for names in a file of this encoding.
+    fn encoded(mut self, encoding: Encoding) -> Self {
+        let change = |name: &mut Name| name.bytes = encode(encoding, &name.text);
+        for step in &mut self.steps {
+            step.name.iter_mut().for_each(change);
+            for test in &mut step.tests {
+                if let Test::Has(what) | Test::Is(what, ..) = test
+                    && let What::Attribute(name) | What::Child(name) = what
+                {
+                    change(name);
+                }
+            }
+        }
+        self.attribute.iter_mut().for_each(change);
+        self
+    }
 }
 
 impl Compare {
-    fn holds(self, text: &str, wanted: &str) -> bool {
+    fn holds(self, text: &str, wanted: &Wanted) -> bool {
         let text = text.trim();
-        let numbers = text.parse::<f64>().ok().zip(wanted.trim().parse::<f64>().ok());
-        let number = |test: fn(&f64, &f64) -> bool| numbers.is_some_and(|(a, b)| test(&a, &b));
+        let number = |test: fn(&f64, &f64) -> bool| {
+            let numbers = wanted.number.and_then(|b| Some((text.parse().ok()?, b)));
+            numbers.is_some_and(|(a, b)| test(&a, &b))
+        };
+        let wanted = wanted.text.as_str();
         match self {
             Self::Equal => text == wanted || number(f64::eq),
             Self::Other => text != wanted && !number(f64::eq),
@@ -271,43 +336,93 @@ impl What {
     /// Whether one of its values passes. `rest` starts with the element.
     fn any(&self, encoding: Encoding, tag: &[u8], rest: &[u8], test: impl Fn(&str) -> bool) -> bool {
         let look = &rest[..rest.len().min(LOOK)];
-        let text_of = |row: &crate::rows::Row| {
-            let cell = row.cells.iter().find(|c| c.column == "#text");
-            match cell.map(|c| &c.value) {
-                Some(Value::Text(text)) => text.clone(),
-                _ => String::new(),
-            }
-        };
         match self {
-            Self::Attribute(wanted) => attributes_in(encoding, tag)
-                .iter()
-                .any(|a| is_named(&a.name, wanted) && test(&a.value)),
-            Self::Child(wanted) => children(encoding, 0, look)
-                .iter()
-                .any(|row| is_named(&row.name, wanted) && test(&text_of(row))),
-            Self::Text => element(encoding, 0, look).is_some_and(|row| test(&text_of(&row))),
+            Self::Attribute(wanted) => places_in(tag).any(|(name, value)| {
+                wanted.is(&tag[name]) && test(&text_in(encoding, &tag[value]))
+            }),
+            Self::Child(wanted) => any_text(encoding, look, Some(wanted), test),
+            Self::Text => any_text(encoding, look, None, test),
         }
     }
+}
+
+/// Whether the text of the element at the start of `look` passes, or that of
+/// one of its children of this name. Text in other elements does not count.
+fn any_text(
+    encoding: Encoding,
+    look: &[u8],
+    child: Option<&Name>,
+    test: impl Fn(&str) -> bool,
+) -> bool {
+    let level = if child.is_some() { 2 } else { 1 };
+    let (mut depth, mut from, mut text) = (0u64, 0, String::new());
+    // Whether the last element at that level is one to look at, and is open.
+    let (mut inside, mut passes) = (false, false);
+    let _ = Scanner::new(0).feed(look, |token| {
+        let (start, end) = (token.start as usize, token.end as usize);
+        if inside && depth == level {
+            text.push_str(&text_in(encoding, &look[from..start]));
+        }
+        from = end;
+        match token.kind {
+            Kind::Open | Kind::Empty => {
+                depth += 1;
+                if depth == level {
+                    inside = child.is_none_or(|child| child.is(name_in(&look[start..end])));
+                    text.clear();
+                }
+            }
+            Kind::CData if inside && depth == level => {
+                let data = &look[start + "<![CDATA[".len()..end - "]]>".len()];
+                text.push_str(&decoded(encoding, data));
+            }
+            _ => {}
+        }
+        if matches!(token.kind, Kind::Empty | Kind::Close) {
+            if inside && depth == level {
+                passes = test(text.trim());
+                inside = false;
+            }
+            depth -= 1;
+        }
+        if passes || depth == 0 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    if inside && !passes {
+        // It goes on after what is looked at.
+        let rest = if depth == level { &look[from..] } else { &[] };
+        let len = memchr::memchr(b'<', rest).unwrap_or(rest.len());
+        text.push_str(&text_in(encoding, &rest[..len]));
+        passes = test(text.trim());
+    }
+    passes
 }
 
 /// An element that is open, and what its children may match.
 #[derive(Clone, Debug)]
 struct Frame {
-    place: Place,
-    next: Vec<usize>,
+    offset: u64,
+    /// Where its name starts in `Search::names`.
+    start: usize,
+    /// The numbers of the steps, as bits.
+    next: u64,
     /// How many children passed up to a test: the step, the test, the number.
     counts: Vec<(usize, usize, u64)>,
-    /// The names of the children so far.
-    names: HashSet<Vec<u8>>,
+    /// The names of the children so far that may be found.
+    names: FastSet<Vec<u8>>,
 }
 
 impl Frame {
-    fn new(place: Place, next: Vec<usize>) -> Self {
+    fn new(offset: u64, start: usize, next: u64) -> Self {
         Self {
-            place,
+            offset,
+            start,
             next,
             counts: Vec::new(),
-            names: HashSet::new(),
+            names: FastSet::default(),
         }
     }
 
@@ -343,6 +458,8 @@ pub struct Search {
     encoding: Encoding,
     /// The first one stands for the file itself.
     frames: Vec<Frame>,
+    /// The names of the elements that are open, one after another.
+    names: Vec<u8>,
     /// How deep it is in an element in which nothing can match.
     skip: u64,
     /// Where to go on.
@@ -351,14 +468,11 @@ pub struct Search {
 
 impl Search {
     pub fn new(path: Path, encoding: Encoding) -> Self {
-        let file = Place {
-            offset: 0,
-            name: String::new(),
-        };
         Self {
-            path: Arc::new(path),
+            path: Arc::new(path.encoded(encoding)),
             encoding,
-            frames: vec![Frame::new(file, vec![0])],
+            frames: vec![Frame::new(0, 0, 1)],
+            names: Vec::new(),
             skip: 0,
             at: 0,
         }
@@ -372,7 +486,7 @@ impl Search {
     ) -> io::Result<Option<Found>> {
         let mut file = File::open(path)?;
         file.seek(SeekFrom::Start(self.at))?;
-        self.next_in(&mut file, progress)
+        self.next_in(&mut Ahead::new(file, u64::MAX)?, progress)
     }
 
     fn next_in(
@@ -435,8 +549,10 @@ impl Search {
                 None
             }
             Kind::Close => {
-                if self.frames.len() > 1 {
-                    self.frames.pop();
+                if self.frames.len() > 1
+                    && let Some(closed) = self.frames.pop()
+                {
+                    self.names.truncate(closed.start);
                 }
                 None
             }
@@ -445,63 +561,59 @@ impl Search {
     }
 
     fn open(&mut self, token: Token, rest: &[u8]) -> Option<Found> {
-        let path = Arc::clone(&self.path);
+        let path = &*self.path;
         let encoding = self.encoding;
         let tag = &rest[..(token.end - token.start) as usize];
-        let raw = name_in(tag);
-        let name = decode(encoding, raw);
+        let name = name_in(tag);
         let parent = self.frames.last_mut()?;
-        let again = parent.names.contains(raw);
-        if !again && parent.names.len() < NAMES {
-            parent.names.insert(raw.to_vec());
-        }
-        let mut next: Vec<usize> = Vec::new();
-        let mut matches = false;
-        for n in 0..parent.next.len() {
-            let number = parent.next[n];
+        let (mut next, mut matches, mut may_match) = (0u64, false, false);
+        let mut left = parent.next;
+        while left != 0 {
+            let number = left.trailing_zeros() as usize;
+            left &= left - 1;
             let step = &path.steps[number];
-            if step.deep && !next.contains(&number) {
-                next.push(number);
+            if step.deep {
+                next |= 1 << number;
             }
-            let named = step.name.as_ref().is_none_or(|wanted| is_named(&name, wanted));
-            let passes = named
-                && step.tests.iter().enumerate().all(|(n, test)| match test {
-                    Test::Number(wanted) => parent.count(number, n) == *wanted,
-                    Test::Has(what) => what.any(encoding, tag, rest, |_| true),
-                    Test::Is(what, compare, wanted) => {
-                        what.any(encoding, tag, rest, |text| compare.holds(text, wanted))
-                    }
-                });
-            if !passes {
+            if step.name.as_ref().is_some_and(|wanted| !wanted.is(name)) {
                 continue;
             }
-            if number + 1 < path.steps.len() {
-                matches |= path.own && number + 2 == path.steps.len();
-                if !next.contains(&(number + 1)) {
-                    next.push(number + 1);
+            let after = path.steps.len() - number - 1;
+            let ends = after == 0 || (path.own && after == 1);
+            may_match |= ends;
+            let passes = step.tests.iter().enumerate().all(|(n, test)| match test {
+                Test::Number(wanted) => parent.count(number, n) == *wanted,
+                Test::Has(what) => what.any(encoding, tag, rest, |_| true),
+                Test::Is(what, compare, wanted) => {
+                    what.any(encoding, tag, rest, |text| compare.holds(text, wanted))
                 }
-            } else {
-                matches = true;
+            });
+            if passes {
+                matches |= ends;
+                if after > 0 {
+                    next |= 1 << (number + 1);
+                }
             }
+        }
+        let again = may_match && parent.names.contains(name);
+        if may_match && !again && parent.names.len() < NAMES {
+            parent.names.insert(name.to_vec());
         }
         // As it is written in the file.
         let mut attribute = None;
         if matches && let Some(wanted) = &path.attribute {
-            let attributes = attributes_in(encoding, tag);
-            let found = attributes.into_iter().find(|a| is_named(&a.name, wanted));
+            let found = places_in(tag).find(|(name, _)| wanted.is(&tag[name.clone()]));
             matches = found.is_some();
-            attribute = found.map(|a| a.name);
+            attribute = found.map(|(name, _)| decode(encoding, &tag[name]));
         }
-        let found = matches.then(|| self.found(token.start, &name, attribute, again, rest));
+        let found = matches
+            .then(|| self.found(token.start, &decode(encoding, name), attribute, again, rest));
         if token.kind == Kind::Open {
-            if next.is_empty() {
+            if next == 0 {
                 self.skip = 1;
             } else {
-                let place = Place {
-                    offset: token.start,
-                    name,
-                };
-                self.frames.push(Frame::new(place, next));
+                self.frames.push(Frame::new(token.start, self.names.len(), next));
+                self.names.extend_from_slice(name);
             }
         }
         found
@@ -517,7 +629,13 @@ impl Search {
         again: bool,
         rest: &[u8],
     ) -> Found {
-        let mut tables: Vec<Place> = self.frames[1..].iter().map(|f| f.place.clone()).collect();
+        let ends = self.frames[1..].iter().skip(1).map(|f| f.start);
+        let ends = ends.chain([self.names.len()]);
+        let open = self.frames[1..].iter().zip(ends).map(|(frame, end)| Place {
+            offset: frame.offset,
+            name: decode(self.encoding, &self.names[frame.start..end]),
+        });
+        let mut tables: Vec<Place> = open.collect();
         let own = Place {
             offset,
             name: name.to_owned(),
@@ -641,9 +759,14 @@ mod tests {
             ("/shop/orders//@id", vec![FIRST, SECOND, THIRD]),
             ("//item", vec!["<item>", "<item>", "<items>"]),
             ("//item[.='C']", vec!["<items>"]),
+            ("//order[items]", vec![FIRST, SECOND]),
+            ("//orders[order='']", vec!["<orders>"]),
+            ("//x:order", vec![THIRD]),
+            ("//y:order", vec![]),
+            ("//order[total='12.5']/items/item[2]", vec!["<item>"]),
             ("/shop/*/order[@id!='8']", vec![FIRST, THIRD]),
         ] {
-            if path.contains("items/") {
+            if path.contains("items/@") {
                 assert!(Path::parse(path).is_err(), "{path}");
             } else {
                 assert_eq!(rows(path), expect, "{path}");
@@ -672,6 +795,28 @@ mod tests {
         let own = |tables: usize, column: &str| (tables, column.to_owned());
         assert_eq!(first("<t><r><a>1</a><b><a/></b></r><r/></t>"), own(1, "a"));
         assert_eq!(first("<t><r><a>1</a><b/><a>2</a></r></t>"), own(2, "#text"));
+    }
+
+    #[test]
+    fn looks_at_texts() {
+        let any = |look: &str, child: Option<&str>, wanted: &str| {
+            let child = child.map(Name::new);
+            any_text(Encoding::Utf8, look.as_bytes(), child.as_ref(), |text| text == wanted)
+        };
+        let xml = "<r> a<b>x&amp;y</b><c/><b><![CDATA[<z>]]> 1<d>no</d></b>c </r><b>out</b>";
+        for wanted in ["x&y", "<z> 1"] {
+            assert!(any(xml, Some("b"), wanted), "{wanted}");
+        }
+        assert!(any(xml, Some("c"), "") && any(xml, None, "ac"));
+        assert!(!any(xml, Some("b"), "out") && !any(xml, Some("d"), "no"));
+        // The end is missing.
+        assert!(any("<r><b>12", Some("b"), "12") && any("<r>12<b", None, "12"));
+        let polish = Path::parse("//łąka").unwrap();
+        let encoding = crate::rows::encoding_of(b"<?xml version='1.0' encoding='iso-8859-2'?>");
+        let mut search = Search::new(polish, encoding.unwrap());
+        let mut xml = &b"<a><\xB3\xB1ka/></a>"[..];
+        let found = search.next_in(&mut xml, &mut |_| true).unwrap().unwrap();
+        assert_eq!((found.tables.len(), found.row), (1, Some(3)));
     }
 
     #[test]

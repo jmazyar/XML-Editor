@@ -250,8 +250,6 @@ fn save(from: &Path, to: &Path) -> Result {
     memory()
 }
 
-/// Checks the file, looks for a text that it lacks, and writes it with a text
-/// replaced and in the opposite order. Needs room for two more such files.
 /// What `make` writes.
 const SCHEMA: &str = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
 <xs:element name="export"><xs:complexType><xs:sequence>
@@ -273,6 +271,8 @@ const SCHEMA: &str = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
 </xs:sequence></xs:complexType></xs:element>
 </xs:schema>"#;
 
+/// Checks the file, looks for a text that it lacks, and writes it with a text
+/// replaced and in the opposite order. Needs room for two more such files.
 fn tools(from: &Path, to: &Path) -> Result {
     let start = start_of(from)?;
     let place = start.path.last().ok_or("no table")?;

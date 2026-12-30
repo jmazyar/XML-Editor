@@ -526,7 +526,9 @@ impl Simple {
                         ));
                     }
                 }
+                // Most types have no rules of their own.
                 length = match atom {
+                    _ if self.rules.is_empty() => None,
                     Atom::Hex => Some(text.len() as u64 / 2),
                     Atom::Base64 => base64(text),
                     Atom::Qualified => None,

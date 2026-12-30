@@ -3,6 +3,7 @@
 use crate::index::Index;
 use crate::letters::{self, Letters};
 use crate::scan::{Kind, Scanner, Token};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -461,12 +462,11 @@ impl Parser<'_> {
             if !trimmed.is_empty() {
                 element.pieces.push(trimmed);
             }
-            let text = decode(encoding, &bytes[range]);
-            element.text.push_str(&unescape(&text));
+            element.text.push_str(&text_in(encoding, &bytes[range]));
         } else {
             element.pieces.push(range.clone());
             let inside = range.start + "<![CDATA[".len()..range.end - "]]>".len();
-            element.text.push_str(&decode(encoding, &bytes[inside]));
+            element.text.push_str(&decoded(encoding, &bytes[inside]));
         }
     }
 
@@ -648,33 +648,64 @@ pub(crate) struct Attribute {
     pub named: Range<usize>,
 }
 
-pub(crate) fn attributes_in(encoding: Encoding, tag: &[u8]) -> Vec<Attribute> {
-    let mut at = 1 + name_in(tag).len();
-    let mut out = Vec::new();
-    while let Some(equals) = memchr::memchr(b'=', &tag[at..]).map(|n| at + n) {
-        let Some(open) = memchr::memchr2(b'"', b'\'', &tag[equals..]).map(|n| equals + n) else {
-            break;
-        };
-        let start = open + 1;
-        let Some(end) = memchr::memchr(tag[open], &tag[start..]).map(|n| start + n) else {
-            break;
-        };
-        out.push(Attribute {
-            name: decode(encoding, tag[at..equals].trim_ascii()),
-            value: unescape(&decode(encoding, &tag[start..end])),
-            range: start..end,
-            named: trimmed(tag, at..equals),
-        });
-        at = end + 1;
+/// Where the attributes of a tag are: the name, and the value without its
+/// quotation marks.
+pub(crate) struct Places<'a> {
+    tag: &'a [u8],
+    at: usize,
+}
+
+pub(crate) fn places_in(tag: &[u8]) -> Places<'_> {
+    Places {
+        tag,
+        at: 1 + name_in(tag).len(),
     }
-    out
+}
+
+impl Iterator for Places<'_> {
+    type Item = (Range<usize>, Range<usize>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let tag = self.tag;
+        let equals = self.at + memchr::memchr(b'=', &tag[self.at..])?;
+        let open = equals + memchr::memchr2(b'"', b'\'', &tag[equals..])?;
+        let start = open + 1;
+        let end = start + memchr::memchr(tag[open], &tag[start..])?;
+        let name = trimmed(tag, self.at..equals);
+        self.at = end + 1;
+        Some((name, start..end))
+    }
+}
+
+pub(crate) fn attributes_in(encoding: Encoding, tag: &[u8]) -> Vec<Attribute> {
+    let all = places_in(tag).map(|(named, range)| Attribute {
+        name: decode(encoding, &tag[named.clone()]),
+        value: text_in(encoding, &tag[range.clone()]).into_owned(),
+        range,
+        named,
+    });
+    all.collect()
 }
 
 pub(crate) fn decode(encoding: Encoding, bytes: &[u8]) -> String {
-    match encoding {
-        Encoding::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
-        _ => bytes.iter().map(|&b| letter(encoding, b)).collect(),
+    decoded(encoding, bytes).into_owned()
+}
+
+/// The same, without a copy if the bytes are right as they are.
+pub(crate) fn decoded(encoding: Encoding, bytes: &[u8]) -> Cow<'_, str> {
+    if matches!(encoding, Encoding::Utf8) || bytes.is_ascii() {
+        return String::from_utf8_lossy(bytes);
     }
+    Cow::Owned(bytes.iter().map(|&b| letter(encoding, b)).collect())
+}
+
+/// The text that is written as `bytes`, with its references replaced.
+pub(crate) fn text_in(encoding: Encoding, bytes: &[u8]) -> Cow<'_, str> {
+    let text = decoded(encoding, bytes);
+    if memchr::memchr(b'&', bytes).is_none() {
+        return text;
+    }
+    Cow::Owned(unescape(&text))
 }
 
 /// The bytes of `text`, which is escaped already. Letters that the encoding

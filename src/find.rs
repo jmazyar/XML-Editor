@@ -1,12 +1,13 @@
 //! Finds text in the values of a table, at any depth of its rows.
 
-use crate::rows::{Encoding, attributes_in, decode, name_in, trimmed, unescape};
+use crate::ahead::Ahead;
+use crate::rows::{Encoding, decode, encode, name_in, places_in, text_in, trimmed};
 use crate::scan::{Kind, Scanner};
 use crate::stream::{Rows, Splitter};
 use memchr::memmem;
 use std::cell::Cell;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::ops::{ControlFlow, Range};
 use std::path::Path;
 
@@ -23,42 +24,74 @@ pub(crate) struct Leaf {
 
 /// All values in a row.
 pub(crate) fn leaves(encoding: Encoding, row: &[u8]) -> Vec<Leaf> {
+    leaves_of(encoding, row, None)
+}
+
+/// The values of one column of a row, or all of them. What is not asked for is
+/// passed over as it is in the file, which is much faster.
+pub(crate) fn leaves_of(encoding: Encoding, row: &[u8], column: Option<&str>) -> Vec<Leaf> {
+    let wanted = column.map(|column| encode(encoding, column));
+    let wanted = wanted.as_deref();
     let mut out = Vec::new();
-    let (mut depth, mut child, mut from) = (0u64, String::new(), 0);
+    let (mut depth, mut child, mut from) = (0u64, &row[..0], 0);
     let _ = Scanner::new(0).feed(row, |token| {
         let range = token.start as usize..token.end as usize;
-        let column = |child: &String| match depth {
-            0 | 1 => "#text".to_owned(),
-            _ => child.clone(),
-        };
-        let text = trimmed(row, from..range.start);
-        if !text.is_empty() {
-            out.push(Leaf {
-                text: unescape(&decode(encoding, &row[text.clone()])),
-                range: text,
-                column: column(&child),
-                is_attribute: false,
-            });
-        }
+        let before = from..range.start;
         from = range.end;
+        // Whether text counts here, and the column it belongs to.
+        let counts = wanted.is_none_or(|wanted| match depth {
+            0 | 1 => wanted == &b"#text"[..],
+            _ => wanted == child,
+        });
+        let own = |child: &[u8]| match depth {
+            0 | 1 => "#text".to_owned(),
+            _ => decode(encoding, child),
+        };
+        if counts {
+            let text = trimmed(row, before);
+            if !text.is_empty() {
+                out.push(Leaf {
+                    text: text_in(encoding, &row[text.clone()]).into_owned(),
+                    range: text,
+                    column: own(child),
+                    is_attribute: false,
+                });
+            }
+        }
         let tag = &row[range.clone()];
         match token.kind {
             Kind::Open | Kind::Empty => {
                 if depth == 1 {
-                    child = decode(encoding, name_in(tag));
+                    child = name_in(tag);
                 }
-                for attribute in attributes_in(encoding, tag) {
+                for (named, value) in places_in(tag) {
+                    let name = &tag[named];
+                    let counts = wanted.is_none_or(|wanted| match depth {
+                        0 => wanted.strip_prefix(b"@") == Some(name),
+                        1 => {
+                            let rest = wanted.strip_prefix(child);
+                            rest.and_then(|rest| rest.strip_prefix(b"/@")) == Some(name)
+                        }
+                        _ => wanted == child,
+                    });
+                    if !counts {
+                        continue;
+                    }
                     let column = match depth {
-                        0 => format!("@{}", attribute.name),
-                        1 => format!("{child}/@{}", attribute.name),
-                        _ => child.clone(),
+                        0 => format!("@{}", decode(encoding, name)),
+                        1 => format!("{}/@{}", decode(encoding, child), decode(encoding, name)),
+                        _ => decode(encoding, child),
                     };
                     out.push(Leaf {
-                        range: range.start + attribute.range.start..range.start + attribute.range.end,
-                        text: attribute.value,
+                        text: text_in(encoding, &tag[value.clone()]).into_owned(),
+                        range: range.start + value.start..range.start + value.end,
                         column,
                         is_attribute: true,
                     });
+                }
+                if depth == 0 && wanted.is_some_and(|wanted| wanted.starts_with(b"@")) {
+                    // Only the first tag has these.
+                    return ControlFlow::Break(());
                 }
                 if token.kind == Kind::Open {
                     depth += 1;
@@ -66,13 +99,13 @@ pub(crate) fn leaves(encoding: Encoding, row: &[u8]) -> Vec<Leaf> {
             }
             Kind::Close => depth = depth.saturating_sub(1),
             // Replaced as a whole, by plain text.
-            Kind::CData => out.push(Leaf {
+            Kind::CData if counts => out.push(Leaf {
                 text: decode(encoding, &tag["<![CDATA[".len()..tag.len() - "]]>".len()]),
-                range: range.clone(),
-                column: column(&child),
+                range,
+                column: own(child),
                 is_attribute: false,
             }),
-            Kind::Other => {}
+            Kind::CData | Kind::Other => {}
         }
         ControlFlow::Continue(())
     });
@@ -234,8 +267,6 @@ pub fn find(
     matcher: &Matcher,
     progress: &mut dyn FnMut(u64) -> bool,
 ) -> io::Result<Option<Hit>> {
-    let mut file = File::open(path)?;
-    let mut piece = vec![0; 1024 * 1024];
     let mut read = 0;
     let over = Cell::new(false);
     let mut finding = Finding {
@@ -248,18 +279,20 @@ pub fn find(
     };
     for start in [from, None] {
         let position = start.unwrap_or(table);
+        let mut file = File::open(path)?;
         file.seek(SeekFrom::Start(position))?;
+        let mut file = Ahead::new(file, u64::MAX)?;
         let mut splitter = match start {
             Some(from) => Splitter::inside(from, &mut finding),
             None => Splitter::new(table, table, &mut finding),
         };
         while !splitter.ended() && !over.get() {
-            let len = file.read(&mut piece)?;
-            if len == 0 {
+            let piece = file.block()?;
+            if piece.is_empty() {
                 break;
             }
-            splitter.write_all(&piece[..len])?;
-            read += len as u64;
+            splitter.write_all(piece)?;
+            read += piece.len() as u64;
             if !progress(read) {
                 return Err(io::Error::other("Stopped."));
             }
@@ -295,6 +328,13 @@ mod tests {
             ("d", "<5>"),
         ];
         assert_eq!(found, expect.map(|(c, t)| (c.to_owned(), t.to_owned())));
+        // One column alone gives the same as looking for it in all of them.
+        for column in ["@a", "@b", "#text", "n/@b", "n/@c", "n", "i", "d", "x"] {
+            let own = leaves_of(Encoding::Utf8, row, Some(column)).into_iter();
+            let own: Vec<_> = own.map(|l| (l.column, l.text)).collect();
+            let of_all = found.iter().filter(|(c, _)| c == column).cloned();
+            assert_eq!(own, of_all.collect::<Vec<_>>(), "{column}");
+        }
     }
 
     #[test]

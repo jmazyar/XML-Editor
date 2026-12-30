@@ -1,6 +1,7 @@
 //! Looks for the first mistake in an XML file: tags that do not fit together,
 //! wrong attributes and references, and bytes that are no letters.
 
+use crate::ahead::Ahead;
 use crate::rows::{Encoding, decode, name_in};
 use crate::scan::{Kind, Scanner};
 use std::fs::File;
@@ -35,8 +36,12 @@ pub(crate) trait Visitor {
 
 struct Checker {
     encoding: Encoding,
-    /// The names of the elements that are open, and their positions.
-    open: Vec<(Vec<u8>, u64)>,
+    /// The names of the elements that are open, one after another.
+    names: Vec<u8>,
+    /// Where the name of each one starts there, and its position in the file.
+    open: Vec<(usize, u64)>,
+    /// The letters of what is looked at are known to be right.
+    sure: bool,
     has_root: bool,
 }
 
@@ -46,7 +51,8 @@ pub fn check(
     encoding: Encoding,
     progress: &mut dyn FnMut(u64) -> bool,
 ) -> io::Result<Option<Problem>> {
-    check_from(&mut File::open(path)?, encoding, None, progress)
+    let mut file = Ahead::new(File::open(path)?, u64::MAX)?;
+    check_from(&mut file, encoding, None, progress)
 }
 
 /// The same, with every element shown to `visitor`.
@@ -71,24 +77,36 @@ fn check_from(
 ) -> io::Result<Option<Problem>> {
     let mut checker = Checker {
         encoding,
+        names: Vec::new(),
         open: Vec::new(),
+        sure: false,
         has_root: false,
     };
     let mut scanner = Scanner::new(0);
     // What was not checked yet, its position, and the line breaks before it.
     let mut buffer = Vec::new();
     let (mut base, mut line) = (0u64, 0u64);
+    // How much of the buffer is known to be UTF-8. Faster than tag by tag.
+    let mut valid = 0;
     loop {
         let old = buffer.len();
         let read = (&mut *file).take(1024 * 1024).read_to_end(&mut buffer)?;
         let mut at = 0;
         let mut wrong = None;
         if read == 0 {
+            checker.sure = false;
             wrong = checker.end(&buffer, scanner.in_markup());
         } else {
+            if encoding == Encoding::Utf8 {
+                valid = match std::str::from_utf8(&buffer[valid..]) {
+                    Ok(_) => buffer.len(),
+                    Err(error) => valid + error.valid_up_to(),
+                };
+            }
             let _ = scanner.feed(&buffer[old..], |token| {
                 let start = (token.start - base) as usize;
                 let end = (token.end - base) as usize;
+                checker.sure = end <= valid;
                 let text = checker.text(&buffer[at..start], base + at as u64);
                 wrong = text.map(|(n, text)| (at + n, text)).or_else(|| {
                     let found = checker.token(token.kind, &buffer[start..end], token.start);
@@ -130,15 +148,16 @@ fn check_from(
         }
         if read == 0 {
             // The start tag is long gone, so its line is not known here.
-            return Ok(checker.open.pop().map(|(name, offset)| Problem {
+            return Ok(checker.open.last().map(|&(start, offset)| Problem {
                 offset,
                 line: 0,
-                text: format!("<{}> is never closed.", decode(encoding, &name)),
+                text: format!("<{}> is never closed.", decode(encoding, &checker.names[start..])),
             }));
         }
         line += lines(&buffer[..at]);
         buffer.drain(..at);
         base += at as u64;
+        valid = valid.saturating_sub(at);
         if !progress(base) {
             return Err(io::Error::other("Stopped."));
         }
@@ -161,14 +180,16 @@ fn reference(text: &[u8]) -> Option<Wrong> {
 }
 
 fn is_name(name: &[u8]) -> bool {
-    let inside = |b: &u8| b.is_ascii_alphanumeric() || b"_:-.".contains(b) || !b.is_ascii();
+    let inside = |b: &u8| {
+        matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b':' | b'-' | b'.' | 0x80..)
+    };
     let first = |b: &u8| !b.is_ascii_digit() && !b"-.".contains(b);
     name.first().is_some_and(first) && name.iter().all(inside)
 }
 
 impl Checker {
     fn letters(&self, bytes: &[u8]) -> Option<Wrong> {
-        if self.encoding != Encoding::Utf8 {
+        if self.sure || self.encoding != Encoding::Utf8 {
             return None;
         }
         let error = std::str::from_utf8(bytes).err()?;
@@ -213,20 +234,23 @@ impl Checker {
                 }
                 self.has_root = true;
                 if kind == Kind::Open {
-                    self.open.push((own.to_vec(), position));
+                    self.open.push((self.names.len(), position));
+                    self.names.extend_from_slice(own);
                 }
                 None
             }
             Kind::Close => {
                 let own = tag[2..tag.len() - 1].trim_ascii_end();
-                let Some((open, _)) = self.open.last() else {
+                let Some(&(start, _)) = self.open.last() else {
                     return Some((0, format!("</{}> closes nothing.", name(own))));
                 };
+                let open = &self.names[start..];
                 if open != own {
                     let text = format!("<{}> is open, but </{}> follows.", name(open), name(own));
                     return Some((0, text));
                 }
                 self.open.pop();
+                self.names.truncate(start);
                 None
             }
             Kind::CData if self.open.is_empty() => {
@@ -252,7 +276,9 @@ impl Checker {
 /// Checks the attributes, from `at` on.
 fn attributes(tag: &[u8], mut at: usize, empty: bool) -> Option<Wrong> {
     let end = tag.len() - if empty { 2 } else { 1 };
-    let mut names: Vec<&[u8]> = Vec::new();
+    // Few tags have more, and need a list for them.
+    let (mut few, mut count): ([&[u8]; 8], usize) = ([&[]; 8], 0);
+    let mut more: Vec<&[u8]> = Vec::new();
     loop {
         let space = tag[at..end].len() - tag[at..end].trim_ascii_start().len();
         let start = at + space;
@@ -270,10 +296,15 @@ fn attributes(tag: &[u8], mut at: usize, empty: bool) -> Option<Wrong> {
         if !is_name(name) {
             return wrong("This is not an attribute, such as name=\"value\".");
         }
-        if names.contains(&name) {
+        if few[..count].contains(&name) || more.contains(&name) {
             return wrong("The element has this attribute already.");
         }
-        names.push(name);
+        if count < few.len() {
+            few[count] = name;
+            count += 1;
+        } else {
+            more.push(name);
+        }
         let after = tag[equals + 1..end].trim_ascii_start();
         let Some(&quote @ (b'"' | b'\'')) = after.first() else {
             return wrong("The value of this attribute has no quotation marks.");

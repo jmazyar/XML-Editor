@@ -1,7 +1,11 @@
 //! Checks a file against an XSD schema, while it is read once from start to end.
 
+use crate::ahead::Ahead;
 use crate::check::{Problem, Visitor, check_with};
-use crate::rows::{Encoding, attributes_in, decode, name_in, unescape};
+use crate::fast::FastMap;
+use crate::rows::{
+    Encoding, attributes_in, decode, decoded, name_in, places_in, text_in,
+};
 use crate::scan::Kind;
 use crate::schema::{
     ANYTHING, AttributeUse, Content, ElementId, Inside, Match, NameId, Schema, Scope, TypeId, load,
@@ -12,7 +16,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
-use std::sync::Arc;
+use std::rc::Rc;
 
 /// Looking stops after so many problems.
 const MOST: usize = 100;
@@ -37,7 +41,9 @@ pub fn validate(
     schema: &Path,
     progress: &mut dyn FnMut(u64) -> bool,
 ) -> io::Result<Report> {
-    validate_from(&mut File::open(path)?, encoding, load(schema)?, progress)
+    let schema = load(schema)?;
+    let mut file = Ahead::new(File::open(path)?, u64::MAX)?;
+    validate_from(&mut file, encoding, schema, progress)
 }
 
 fn validate_from(
@@ -80,9 +86,9 @@ struct Frame {
     element: Option<ElementId>,
     scope: usize,
     /// None if the children are not checked, or not any more.
-    stage: Option<Arc<Stage>>,
-    /// The text so far, if it has to be of a type.
-    text: String,
+    stage: Option<Rc<Stage>>,
+    /// Where its text starts in `texts`, if it has to be of a type.
+    start: usize,
     /// It has a reference whose text is not known here.
     unknown: bool,
     /// It has text or children that it must not have, which was said already.
@@ -90,10 +96,31 @@ struct Frame {
     nil: bool,
 }
 
+/// What the name of an attribute stands for.
+#[derive(Clone, Copy)]
+enum Named {
+    Own(NameId),
+    /// It is for the check itself, such as `xsi:type`.
+    Instance,
+    /// It describes a prefix.
+    Prefix,
+}
+
 /// The prefixes at some place, with the names that were seen there.
 struct Known {
     scope: Scope,
-    elements: HashMap<Vec<u8>, NameId>,
+    elements: FastMap<Vec<u8>, NameId>,
+    attributes: FastMap<Vec<u8>, Named>,
+}
+
+impl Known {
+    fn new(scope: Scope) -> Self {
+        Self {
+            scope,
+            elements: FastMap::default(),
+            attributes: FastMap::default(),
+        }
+    }
 }
 
 struct Validator {
@@ -102,13 +129,17 @@ struct Validator {
     scopes: Vec<Known>,
     scope_ids: HashMap<Scope, usize>,
     frames: Vec<Frame>,
+    /// The texts of the elements that are open, one after another.
+    texts: String,
+    /// The attributes of the element that is looked at. Kept for its memory.
+    seen: Vec<NameId>,
     /// How deep it is in an element that is not checked.
     skip: u64,
-    stages: HashMap<Content, Arc<Stage>>,
+    stages: HashMap<Content, Rc<Stage>>,
     /// What follows after a stage and a name.
-    steps: HashMap<(u64, NameId), Option<(Arc<Stage>, Child)>>,
+    steps: FastMap<(u64, NameId), Option<(Rc<Stage>, Child)>>,
     /// The first stage of a type.
-    starts: HashMap<TypeId, Arc<Stage>>,
+    starts: FastMap<TypeId, Rc<Stage>>,
     next_stage: u64,
     found: Vec<Problem>,
     kept: Vec<Problem>,
@@ -119,16 +150,15 @@ impl Validator {
         Self {
             encoding,
             schema,
-            scopes: vec![Known {
-                scope: Vec::new(),
-                elements: HashMap::new(),
-            }],
+            scopes: vec![Known::new(Vec::new())],
             scope_ids: HashMap::from([(Vec::new(), 0)]),
             frames: Vec::new(),
+            texts: String::new(),
+            seen: Vec::new(),
             skip: 0,
             stages: HashMap::new(),
-            steps: HashMap::new(),
-            starts: HashMap::new(),
+            steps: FastMap::default(),
+            starts: FastMap::default(),
             next_stage: 0,
             found: Vec::new(),
             kept: Vec::new(),
@@ -145,9 +175,9 @@ impl Validator {
         }
     }
 
-    fn stage(&mut self, content: Content) -> Arc<Stage> {
+    fn stage(&mut self, content: Content) -> Rc<Stage> {
         if let Some(stage) = self.stages.get(&content) {
-            return Arc::clone(stage);
+            return Rc::clone(stage);
         }
         if self.stages.len() >= KEPT {
             // Numbers are not used again, so what is open goes on.
@@ -156,29 +186,29 @@ impl Validator {
             self.starts.clear();
         }
         self.next_stage += 1;
-        let stage = Arc::new(Stage {
+        let stage = Rc::new(Stage {
             id: self.next_stage,
             may_end: content.may_end(),
             content: content.clone(),
         });
-        self.stages.insert(content, Arc::clone(&stage));
+        self.stages.insert(content, Rc::clone(&stage));
         stage
     }
 
-    fn start_of(&mut self, kind: TypeId) -> Option<Arc<Stage>> {
+    fn start_of(&mut self, kind: TypeId) -> Option<Rc<Stage>> {
         if let Some(stage) = self.starts.get(&kind) {
-            return Some(Arc::clone(stage));
+            return Some(Rc::clone(stage));
         }
         let Inside::Elements { content, .. } = &self.schema.types[kind].inside else {
             return None;
         };
         let content = content.clone();
         let stage = self.stage(content);
-        self.starts.insert(kind, Arc::clone(&stage));
+        self.starts.insert(kind, Rc::clone(&stage));
         Some(stage)
     }
 
-    fn step(&mut self, stage: &Stage, name: NameId) -> Option<(Arc<Stage>, Child)> {
+    fn step(&mut self, stage: &Stage, name: NameId) -> Option<(Rc<Stage>, Child)> {
         if let Some(known) = self.steps.get(&(stage.id, name)) {
             return known.clone();
         }
@@ -240,10 +270,7 @@ impl Validator {
         if let Some(&id) = self.scope_ids.get(&scope) {
             return id;
         }
-        self.scopes.push(Known {
-            scope: scope.clone(),
-            elements: HashMap::new(),
-        });
+        self.scopes.push(Known::new(scope.clone()));
         self.scope_ids.insert(scope, self.scopes.len() - 1);
         self.scopes.len() - 1
     }
@@ -260,13 +287,35 @@ impl Validator {
         id
     }
 
+    fn named(&mut self, scope: usize, raw: &[u8]) -> Named {
+        let known = &mut self.scopes[scope];
+        if let Some(&named) = known.attributes.get(raw) {
+            return named;
+        }
+        let name = decode(self.encoding, raw);
+        let named = if name == "xmlns" || name.starts_with("xmlns:") {
+            Named::Prefix
+        } else {
+            let (space, own) = resolve(&known.scope, &name, false);
+            if space == INSTANCE {
+                Named::Instance
+            } else {
+                Named::Own(self.schema.names.id(space, own))
+            }
+        };
+        known.attributes.insert(raw.to_vec(), named);
+        named
+    }
+
     fn open(&mut self, tag: &[u8], at: u64, empty: bool) {
-        let attributes: Vec<(String, String)> = attributes_in(self.encoding, tag)
-            .into_iter()
-            .map(|a| (a.name, a.value))
-            .collect();
         let around = self.frames.last().map_or(0, |f| f.scope);
-        let scope = self.scope_of(around, &attributes);
+        let scope = if places_in(tag).any(|(name, _)| tag[name].starts_with(b"xmlns")) {
+            let attributes = attributes_in(self.encoding, tag).into_iter();
+            let attributes: Vec<_> = attributes.map(|a| (a.name, a.value)).collect();
+            self.scope_of(around, &attributes)
+        } else {
+            around
+        };
         let name = self.name_of(scope, name_in(tag));
         let child = self.child(name, at);
         let (kind, element) = match child {
@@ -277,8 +326,8 @@ impl Validator {
             Child::Anything => (ANYTHING, None),
             Child::Element(id) => (self.schema.elements[id].kind, Some(id)),
         };
-        let (kind, nil) = self.instance(kind, element, scope, &attributes, at);
-        self.attributes(kind, scope, &attributes, (name, at));
+        let (kind, nil) = self.instance(kind, element, scope, tag, at);
+        self.attributes(kind, scope, tag, (name, at));
         let stage = self.start_of(kind);
         self.frames.push(Frame {
             name,
@@ -287,7 +336,7 @@ impl Validator {
             element,
             scope,
             stage,
-            text: String::new(),
+            start: self.texts.len(),
             unknown: false,
             said: false,
             nil,
@@ -299,10 +348,10 @@ impl Validator {
 
     /// Finds out what a new element is, by what is around it.
     fn child(&mut self, name: NameId, at: u64) -> Child {
-        let shown = self.schema.names.name(name).to_owned();
         let Some(parent) = self.frames.last_mut() else {
             let child = self.any(name);
             if !matches!(child, Child::Element(_)) {
+                let shown = self.schema.names.name(name);
                 let text = format!("The schema does not describe <{shown}> as a root element.");
                 self.problem(at, text);
             }
@@ -331,6 +380,7 @@ impl Validator {
         if (is_text || parent.nil) && !parent.said {
             parent.said = true;
             let parent = self.schema.names.name(parent_name);
+            let shown = self.schema.names.name(name);
             let text = format!("<{shown}> is not allowed here, because <{parent}> has no elements.");
             self.problem(at, text);
         }
@@ -343,19 +393,19 @@ impl Validator {
         mut kind: TypeId,
         element: Option<ElementId>,
         scope: usize,
-        attributes: &[(String, String)],
+        tag: &[u8],
         at: u64,
     ) -> (TypeId, bool) {
         let mut nil = false;
-        for (name, value) in attributes {
+        for (name, value) in places_in(tag) {
+            let name = &tag[name];
             // Most have no prefix at all.
-            if !name.contains(':') {
+            if !name.contains(&b':') || !matches!(self.named(scope, name), Named::Instance) {
                 continue;
             }
-            let (space, own) = resolve(&self.scopes[scope].scope, name, false);
-            if space != INSTANCE {
-                continue;
-            }
+            let name = decode(self.encoding, name);
+            let own = name.split_once(':').map_or("", |(_, own)| own);
+            let value = text_in(self.encoding, &tag[value]);
             if own == "nil" {
                 nil = matches!(value.trim(), "true" | "1");
             } else if own == "type" {
@@ -367,7 +417,7 @@ impl Validator {
                     // in the schema.
                     None if own == "anyType" || built_in(own).is_some() => kind = ANYTHING,
                     None => {
-                        let text = format!("The schema does not have the type {}.", quoted(value));
+                        let text = format!("The schema does not have the type {}.", quoted(&value));
                         self.problem(at, text);
                         kind = ANYTHING;
                     }
@@ -397,34 +447,34 @@ impl Validator {
         &mut self,
         kind: TypeId,
         scope: usize,
-        attributes: &[(String, String)],
+        tag: &[u8],
         (element, at): (NameId, u64),
     ) {
         if kind == ANYTHING {
             return;
         }
         let mut wrong = Vec::new();
-        let mut seen = Vec::new();
-        for (name, value) in attributes {
-            if name == "xmlns" || name.starts_with("xmlns:") {
+        let mut seen = std::mem::take(&mut self.seen);
+        seen.clear();
+        for (name, value) in places_in(tag) {
+            let name = &tag[name];
+            let Named::Own(id) = self.named(scope, name) else {
                 continue;
-            }
-            let (space, own) = resolve(&self.scopes[scope].scope, name, false);
-            if space == INSTANCE {
-                continue;
-            }
-            let id = self.schema.names.id(space, own);
+            };
             seen.push(id);
             let of = &self.schema.types[kind];
             match of.attributes.iter().find(|a| a.name == id) {
                 Some(described) => {
-                    if let Err(why) = right(described, value) {
+                    if let Err(why) = right(described, &text_in(self.encoding, &tag[value])) {
+                        let name = decode(self.encoding, name);
                         wrong.push(format!("The attribute {name}: {why}"));
                     }
                 }
                 None => {
+                    let space = self.schema.names.space(id);
                     if !of.any_attribute.as_ref().is_some_and(|any| any.allows(space)) {
                         let element = self.schema.names.name(element);
+                        let name = decode(self.encoding, name);
                         wrong.push(format!("<{element}> can't have the attribute {name}."));
                     }
                 }
@@ -437,6 +487,7 @@ impl Validator {
                 wrong.push(format!("<{element}> needs the attribute {name}."));
             }
         }
+        self.seen = seen;
         for text in wrong {
             self.problem(at, text);
         }
@@ -449,12 +500,11 @@ impl Validator {
         match &self.schema.types[frame.kind].inside {
             Inside::Anything => {}
             Inside::Text(_) => {
-                let text = decode(self.encoding, bytes);
                 if is_data {
-                    frame.text.push_str(&text);
+                    self.texts.push_str(&decoded(self.encoding, bytes));
                 } else {
-                    frame.unknown |= has_unknown(&text);
-                    frame.text.push_str(&unescape(&text));
+                    frame.unknown |= has_unknown(bytes);
+                    self.texts.push_str(&text_in(self.encoding, bytes));
                 }
             }
             Inside::Elements { mixed, .. } => {
@@ -471,12 +521,16 @@ impl Validator {
 
     /// `at` is where the closing tag is.
     fn close(&mut self, at: u64) {
-        let Some(frame) = self.frames.pop() else {
-            return;
-        };
+        if let Some(frame) = self.frames.pop() {
+            self.ends(&frame, at);
+            self.texts.truncate(frame.start);
+        }
+    }
+
+    fn ends(&mut self, frame: &Frame, at: u64) {
         let named = |all: &Schema| all.names.name(frame.name).to_owned();
         if frame.nil {
-            if !frame.text.trim().is_empty() {
+            if !self.texts[frame.start..].trim().is_empty() {
                 let name = named(&self.schema);
                 let text = format!("<{name}> is xsi:nil, so it has to be empty.");
                 self.problem(frame.offset, text);
@@ -501,11 +555,12 @@ impl Validator {
         }
         let element = frame.element.map(|id| &self.schema.elements[id]);
         let fixed = element.and_then(|e| e.fixed.as_deref());
-        if frame.text.is_empty() && (fixed.is_some() || element.is_some_and(|e| e.default)) {
+        let text = &self.texts[frame.start..];
+        if text.is_empty() && (fixed.is_some() || element.is_some_and(|e| e.default)) {
             return;
         }
-        let wrong = simple.check(&frame.text).err().or_else(|| {
-            let fixed = fixed.filter(|fixed| !simple.equals(fixed, &frame.text))?;
+        let wrong = simple.check(text).err().or_else(|| {
+            let fixed = fixed.filter(|fixed| !simple.equals(fixed, text))?;
             Some(format!("It has to be {}.", quoted(fixed)))
         });
         if let Some(why) = wrong {
@@ -530,11 +585,11 @@ fn right(described: &AttributeUse, value: &str) -> Result<(), String> {
 }
 
 /// Whether a text has a reference that only the file itself explains.
-fn has_unknown(text: &str) -> bool {
-    text.match_indices('&').any(|(at, _)| {
+fn has_unknown(text: &[u8]) -> bool {
+    memchr::memchr_iter(b'&', text).any(|at| {
         let rest = &text[at + 1..];
         let known = ["amp;", "lt;", "gt;", "quot;", "apos;", "#"];
-        !known.iter().any(|name| rest.starts_with(name))
+        !known.iter().any(|name| rest.starts_with(name.as_bytes()))
     })
 }
 
