@@ -68,7 +68,7 @@ pub struct CompareView {
     /// The files behind `paths`. A name that is not valid Unicode, as on old
     /// drives, can't be read back from its text.
     chosen: [PathBuf; 2],
-    options: Options,
+    pub options: Options,
     comparison: Option<Comparison>,
     /// What `comparison` compares, whatever was typed since.
     compared: [PathBuf; 2],

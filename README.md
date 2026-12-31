@@ -53,8 +53,8 @@
 - **Tools for whole tables.** Find and replace, sort, filter, remove duplicates, rename or add columns, split and join files, and export to CSV or JSON, all without loading the file.
 - **Fast comparison** of two files of any size: XML, text, CSV, JSON, logs, and more. Copy differences from one file to the other, or edit them.
 - **Updates only when you ask.** **Help → About** checks for a newer build and installs it with one click.
-- **Portable.** No installer, no settings folder, and no list of recent files.
-- Light and dark themes that follow your system, or a fixed choice.
+- **Portable.** No installer, and no list of recent files. If you want, the settings are kept in one file next to the app.
+- Light and dark colors that follow your system, or one of seven styles, such as blue, green, warm, and high contrast.
 
 ## Download
 
@@ -82,7 +82,7 @@ Choose **Help → About**, then **Check for updates**. If there is a newer build
 
 ## Opening a file
 
-Choose **File → Open**, or drop a file on the window. You can also start the app with the path of a file. To always start in one theme, use a shortcut with `--light` or `--dark` before it.
+Choose **File → Open**, or drop a file on the window. You can also start the app with the path of a file. To start in light or dark colors once, put `--light` or `--dark` before it.
 
 The app looks for the main table of the file and shows it at once. The bar at the bottom counts the rows while it reads the rest. You can scroll and open rows in the meantime.
 
@@ -214,4 +214,5 @@ On macOS, use **Cmd** instead of **Ctrl**, and **Option** instead of **Alt**.
 - UTF-8 and ASCII files can be opened as tables, and so can those in the ISO-8859, Windows-125x, and KOI8 encodings. For a UTF-16 file, the app offers to make a copy in UTF-8.
 - Of a single row or difference that is very large, only the first part is shown. Such a row can be deleted, but not copied.
 - If another program changes the open file, press **F5** to read it again.
-- The app itself keeps no settings or history. The system may still keep its own records of the programs you run, and graphics drivers may keep a cache.
+- The app itself writes nothing but the files you save, unless you turn on **File → Keep the settings next to the app**. Then it keeps the color style, the choices for old files and nested elements, and that of ignoring spaces in `xml-editor.ini`. File names are never in it. Turn it off to remove the file.
+- The app keeps no history. The system may still keep its own records of the programs you run, and graphics drivers may keep a cache.

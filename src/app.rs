@@ -2,14 +2,16 @@
 //! view.
 
 use crate::chrome;
+use crate::colors::Colors;
 use crate::compare_view::CompareView;
 use crate::field;
 use crate::grid::{Command, Grid, Setting};
 use crate::scroll::{file_size, grouped};
+use crate::settings::{self, Settings};
 use crate::tools_view::{Answer, Form, Kind, Wanted};
 use crate::update::{self, Update};
 use eframe::egui;
-use egui::{Context, Frame, Id, Key, KeyboardShortcut, Modifiers, Panel, ThemePreference, Ui};
+use egui::{Context, Frame, Id, Key, KeyboardShortcut, Modifiers, Panel, Ui};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -219,7 +221,11 @@ pub struct App {
     error: Option<String>,
     compare: CompareView,
     dialog: Option<Dialog>,
-    theme: ThemePreference,
+    colors: Colors,
+    /// The usual colors, while those that the app was started in are shown.
+    usual: Option<Colors>,
+    /// The settings as they are in the file next to the app, if there is one.
+    kept: Option<Settings>,
     /// What the task bar shows.
     title: String,
     job: Option<Job>,
@@ -247,33 +253,21 @@ pub struct App {
 
 impl App {
     pub fn new(ctx: &Context) -> Self {
-        // Less round than egui's own, most of all for the menus.
-        ctx.all_styles_mut(|style| {
-            let visuals = &mut style.visuals;
-            visuals.menu_corner_radius = egui::CornerRadius::same(4);
-            for widget in [
-                &mut visuals.widgets.noninteractive,
-                &mut visuals.widgets.inactive,
-                &mut visuals.widgets.hovered,
-                &mut visuals.widgets.active,
-                &mut visuals.widgets.open,
-            ] {
-                widget.corner_radius = egui::CornerRadius::same(2);
-            }
-        });
         // Drawn for small sizes, at twice the size it is shown in.
         let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/app_icon_small.png"))
             .expect("the icon is a PNG file");
         let size = [icon.width as usize, icon.height as usize];
         let image = egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba);
-        Self {
+        let mut app = Self {
             icon: ctx.load_texture("icon", image, egui::TextureOptions::LINEAR),
             view: View::Table,
             document: None,
             error: None,
             compare: CompareView::default(),
             dialog: None,
-            theme: ThemePreference::System,
+            colors: Colors::default(),
+            usual: None,
+            kept: None,
             title: String::new(),
             job: None,
             checking: None,
@@ -287,12 +281,73 @@ impl App {
             update: Update::default(),
             nested: false,
             leaving: false,
+        };
+        match settings::path().and_then(|path| settings::load(&path)) {
+            Ok(kept) => app.kept = kept,
+            Err(error) => {
+                app.dialog = Some(Dialog::Error("The settings were not read", error.to_string()));
+            }
+        }
+        let settings = app.kept.unwrap_or_default();
+        app.backup = settings.backup;
+        app.nested = settings.nested;
+        app.compare.options.ignore_space = settings.ignore_space;
+        app.set_colors(ctx, settings.colors);
+        app
+    }
+
+    fn set_colors(&mut self, ctx: &Context, colors: Colors) {
+        self.colors = colors;
+        colors.apply(ctx);
+    }
+
+    /// Shows other colors than usual, without keeping them.
+    pub fn start_in(&mut self, ctx: &Context, colors: Colors) {
+        self.usual = Some(self.colors);
+        self.set_colors(ctx, colors);
+    }
+
+    fn settings(&self) -> Settings {
+        Settings {
+            colors: self.usual.unwrap_or(self.colors),
+            backup: self.backup,
+            nested: self.nested,
+            ignore_space: self.compare.options.ignore_space,
         }
     }
 
-    pub fn set_theme(&mut self, ctx: &Context, theme: ThemePreference) {
-        self.theme = theme;
-        ctx.set_theme(theme);
+    /// Makes the settings file, or removes it.
+    fn keep_settings(&mut self, keep: bool) {
+        let settings = self.settings();
+        let done = settings::path().and_then(|path| {
+            if keep {
+                settings::save(&path, &settings)
+            } else {
+                settings::remove(&path)
+            }
+        });
+        match done {
+            Ok(()) => self.kept = keep.then_some(settings),
+            Err(error) => {
+                let what = if keep {
+                    "The settings were not saved"
+                } else {
+                    "The settings file was not removed"
+                };
+                let text = format!("{error}\n\nIt is {} in the folder of the app.", settings::FILE);
+                self.dialog = Some(Dialog::Error(what, text));
+            }
+        }
+    }
+
+    /// Writes the settings file, if there is one, when something was changed.
+    fn update_settings(&mut self) {
+        let settings = self.settings();
+        if self.kept.is_some_and(|kept| kept != settings) {
+            // Also if it fails, so that it is not tried again all the time.
+            self.kept = Some(settings);
+            self.keep_settings(true);
+        }
     }
 
     pub fn open(&mut self, path: &Path) {
@@ -933,7 +988,17 @@ impl App {
                     self.save_as();
                 }
                 ui.checkbox(&mut self.backup, "Keep the old file as .bak")
-                    .on_hover_text("When saving, until the app is closed");
+                    .on_hover_text("When saving");
+                ui.separator();
+                let mut keep = self.kept.is_some();
+                let hint = "In the file xml-editor.ini. Without this, the app forgets them when it is closed, and the file is removed.";
+                if ui
+                    .checkbox(&mut keep, "Keep the settings next to the app")
+                    .on_hover_text(hint)
+                    .changed()
+                {
+                    self.keep_settings(keep);
+                }
                 ui.separator();
                 if ui
                     .add_enabled(has_table, egui::Button::new("Close file"))
@@ -1002,15 +1067,19 @@ impl App {
                     self.nested = !self.nested;
                 }
                 ui.separator();
-                for (theme, name) in [
-                    (ThemePreference::System, "Theme of the system"),
-                    (ThemePreference::Light, "Light theme"),
-                    (ThemePreference::Dark, "Dark theme"),
-                ] {
-                    if choice(ui, true, self.theme == theme, name, None) {
-                        self.set_theme(ui.ctx(), theme);
+                // In line with the items that can have a check mark.
+                let room = egui::Atom::custom(egui::IdSalt::new("mark"), egui::vec2(12.0, 12.0));
+                ui.menu_button((room, "Color style"), |ui| {
+                    for colors in Colors::ALL {
+                        if choice(ui, true, self.colors == colors, colors.name(), None) {
+                            self.usual = None;
+                            self.set_colors(ui.ctx(), colors);
+                        }
+                        if colors == Colors::System {
+                            ui.separator();
+                        }
                     }
-                }
+                });
             });
             ui.menu_button("Go", |ui| {
                 if item(ui, has_table, "Go to row…", &GO_TO) {
@@ -1692,6 +1761,7 @@ impl eframe::App for App {
         self.saving(&ctx);
         self.checking(&ctx);
         self.reading(&ctx);
+        self.update_settings();
         chrome::edges(&ctx);
     }
 }

@@ -2,11 +2,13 @@
 
 mod app;
 mod chrome;
+mod colors;
 mod compare_view;
 mod field;
 mod grid;
 mod nested;
 mod scroll;
+mod settings;
 mod tools_view;
 mod update;
 
@@ -16,13 +18,13 @@ use std::ffi::OsStr;
 fn main() -> eframe::Result {
     update::clean_up();
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
-    // First, because nothing is remembered from the last time.
-    let theme = match args.first().and_then(|arg| arg.to_str()) {
-        Some("--light") => Some(egui::ThemePreference::Light),
-        Some("--dark") => Some(egui::ThemePreference::Dark),
+    // First, before what to open. Only for this start.
+    let given = match args.first().and_then(|arg| arg.to_str()) {
+        Some("--light") => Some(colors::Colors::Light),
+        Some("--dark") => Some(colors::Colors::Dark),
         _ => None,
     };
-    if theme.is_some() {
+    if given.is_some() {
         args.remove(0);
     }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/app_icon.png"))
@@ -51,8 +53,8 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let mut app = app::App::new(&cc.egui_ctx);
-            if let Some(theme) = theme {
-                app.set_theme(&cc.egui_ctx, theme);
+            if let Some(colors) = given {
+                app.start_in(&cc.egui_ctx, colors);
             }
             match &args[..] {
                 [flag, left, right] if flag == OsStr::new("--compare") => {

@@ -123,7 +123,7 @@ fn newest() -> io::Result<Release> {
 }
 
 /// The program, or on macOS the folder that the app is.
-fn installed() -> io::Result<PathBuf> {
+pub fn installed() -> io::Result<PathBuf> {
     let program = env::current_exe()?;
     if !cfg!(target_os = "macos") {
         return Ok(program);
