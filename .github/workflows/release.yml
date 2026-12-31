@@ -18,7 +18,7 @@ on:
       macos:
         description: macOS (Apple silicon and Intel). A Mac is not always free, and the release waits for it.
         type: boolean
-        default: false
+        default: true
       screenshots:
         description: Update the README screenshots. Committed only if every check passes.
         type: boolean
