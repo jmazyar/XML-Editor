@@ -24,9 +24,13 @@ on:
         type: boolean
         default: false
       extra-checks:
-        description: Extra checks. Works on files of up to 20 GB. Takes much longer.
+        description: Extra checks. Works on very large files. Takes much longer.
         type: boolean
         default: false
+      size:
+        description: Size of the files for the extra checks, in GB, from 1 to 50. Smaller if the disk has no room for three.
+        type: number
+        default: 20
 
 permissions:
   contents: read
@@ -56,7 +60,13 @@ jobs:
           LINUX: ${{ inputs.linux }}
           MACOS: ${{ inputs.macos }}
           EXTRA: ${{ inputs.extra-checks }}
+          SIZE: ${{ inputs.size }}
         run: |
+          # The form can't limit the number itself.
+          if [[ "$EXTRA" == true && ! "$SIZE" =~ ^([1-9]|[1-4][0-9]|50)$ ]]; then
+            echo "::error::The size for the extra checks has to be a whole number from 1 to 50, not '$SIZE'."
+            exit 1
+          fi
           all='[
             {"name":"windows-x64","os":"windows-2025","target":"x86_64-pc-windows-msvc"},
             {"name":"windows-arm64","os":"windows-2025","target":"aarch64-pc-windows-msvc"},
@@ -77,7 +87,7 @@ jobs:
           {
             if [[ -n "$names" ]]; then echo "### Release: $names"; else echo "### Checks only"; fi
             echo "Commit \`${GITHUB_SHA::7}\` on \`$GITHUB_REF_NAME\`."
-            echo "Extra checks: $EXTRA."
+            if [[ "$EXTRA" == true ]]; then echo "Extra checks with files of $SIZE GB."; else echo "No extra checks."; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
   # The tests with Clippy. Not on macOS, because a Mac is not always free.
@@ -232,7 +242,7 @@ jobs:
     needs: plan
     if: inputs.extra-checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -241,7 +251,7 @@ jobs:
       - name: Make the files
         env:
           # In GB. Less if the disk has no room for three such files.
-          WANTED: 20
+          WANTED: ${{ inputs.size }}
         run: |
           # Tools of the runner that this does not need.
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup

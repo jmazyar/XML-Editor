@@ -476,7 +476,7 @@ impl App {
                     then,
                 });
             }
-            Err(error) => self.dialog = Some(Dialog::Error(NOT_SAVED, not_saved(&target, &error))),
+            Err(error) => self.dialog = Some(not_saved(&target, &error)),
         }
     }
 
@@ -534,7 +534,7 @@ impl App {
                     self.leave_now(ctx, leave);
                 }
             }
-            Err(error) => self.dialog = Some(Dialog::Error(NOT_SAVED, not_saved(&job.target, &error))),
+            Err(error) => self.dialog = Some(not_saved(&job.target, &error)),
         }
         ctx.request_repaint();
     }
@@ -552,7 +552,7 @@ impl App {
             document.read_again();
         }
         if let Err(error) = job.saving.finish(self.backup) {
-            self.dialog = Some(Dialog::Error(NOT_SAVED, not_saved(&job.target, &error)));
+            self.dialog = Some(not_saved(&job.target, &error));
             return;
         }
         let (opens, notice) = match &job.purpose {
@@ -624,7 +624,7 @@ impl App {
                     then: None,
                 });
             }
-            Err(error) => self.dialog = Some(Dialog::Error(NOT_SAVED, not_saved(&target, &error))),
+            Err(error) => self.dialog = Some(not_saved(&target, &error)),
         }
     }
 
@@ -641,7 +641,7 @@ impl App {
                     then: None,
                 });
             }
-            Err(error) => self.dialog = Some(Dialog::Error(NOT_SAVED, not_saved(&target, &error))),
+            Err(error) => self.dialog = Some(not_saved(&target, &error)),
         }
     }
 
@@ -817,18 +817,9 @@ impl App {
             ctx.request_repaint();
             return;
         }
-        let shown = egui::Modal::new(Id::unique("checking")).show(ctx, |ui| {
-            ui.set_width(300.0);
-            ui.heading("Checking the XML…");
-            ui.add_space(6.0);
-            ui.add(egui::ProgressBar::new(task.progress()).show_percentage());
-            ui.add_space(6.0);
-            ui.button("Stop").clicked()
-        });
-        if shown.inner {
+        if wait(ctx, "Checking the XML…", task.progress()) {
             self.checking = None;
         }
-        ctx.request_repaint_after(Duration::from_millis(50));
     }
 
     fn undo(&mut self, redo: bool) {
@@ -1667,13 +1658,12 @@ fn badge(ui: &mut Ui, left: &str, right: &str, color: egui::Color32, page: &str)
     }
 }
 
-const NOT_SAVED: &str = "The file was not saved";
-
-fn not_saved(target: &Path, error: &std::io::Error) -> String {
-    format!(
+fn not_saved(target: &Path, error: &std::io::Error) -> Dialog {
+    let text = format!(
         "{error}\n\n{} is as it was, and your changes are still here.",
         target.display()
-    )
+    );
+    Dialog::Error("The file was not saved", text)
 }
 
 fn status(ui: &mut Ui, table: &Table, notice: Option<&str>, size: u64, path: &Path) {

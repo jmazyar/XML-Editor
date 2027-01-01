@@ -50,10 +50,10 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
-# The rest of the libraries, such as those for windows and graphics, is kept
-# small. What is used for reading files, and for drawing, has to be fast.
+# The rest of the libraries, such as those for windows and graphics, is kept as
+# small as possible. What is used for reading files, and for drawing, has to be fast.
 [profile.release.package."*"]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.memchr]
 opt-level = 3
 [profile.release.package.regex-automata]
